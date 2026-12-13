@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api/endpoints';
 import type { AppSettings } from '../api/types';
 import { toastApiError, toastSuccess } from '../components/toast';
+import DiagnosticBundle from '../components/DiagnosticBundle';
 
 export default function SettingsPage() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -22,6 +23,7 @@ export default function SettingsPage() {
     return (
       <div className="page">
         <div className="err-text">加载设置失败:{error}</div>
+        <DiagnosticBundle />
       </div>
     );
   }
@@ -130,7 +132,7 @@ export default function SettingsPage() {
             checked={!!settings.masking?.enabled}
             onChange={(e) => update({ masking: { enabled: e.target.checked } })}
           />
-          <span>分析前对 IP / 域名脱敏(推荐开启,可关)</span>
+          <span>发送给 AI 前处理 IP 和域名。此设置不影响本地报告和原文导出。</span>
         </label>
       </section>
 
@@ -151,6 +153,7 @@ export default function SettingsPage() {
           {saving ? '保存中…' : '保存设置'}
         </button>
       </div>
+      <DiagnosticBundle />
     </div>
   );
 }

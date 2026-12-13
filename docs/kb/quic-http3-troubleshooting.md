@@ -2,6 +2,7 @@
 title: QUIC 与 HTTP/3 建连排查
 rule_ids: []
 protocols: [QUIC, HTTP3, UDP, TLS]
+kind: topic
 symptoms: UDP 443 服务连接慢、浏览器从 HTTP/3 回退到 HTTP/2、移动网络切换时断流
 severity: 中
 ---

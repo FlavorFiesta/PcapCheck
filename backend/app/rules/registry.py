@@ -56,6 +56,7 @@ def run_all(ctx: RuleContext) -> List[Finding]:
     两阶段:普通规则先跑;needs_consumed 兜底规则(如 U17)在
     ctx.consumed 填充后执行,保证其消费判定基于完整证据集。
     """
+    ctx.observations = None
     findings: List[Finding] = []
     deferred: List[Callable[[RuleContext], object]] = []
     for rule_id in sorted(_REGISTRY.keys()):
@@ -68,5 +69,6 @@ def run_all(ctx: RuleContext) -> List[Finding]:
         ctx.consumed = {no for f in findings for no in f.evidence_frames}
         for fn in deferred:
             _run_one(fn, ctx, findings)
+    ctx.observations = None
     findings.sort(key=lambda f: (TIER_ORDER.get(f.tier, 9), f.rule_id))
     return findings

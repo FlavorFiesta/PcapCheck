@@ -1,10 +1,19 @@
-// 知识库页:文章列表 + Markdown 渲染(marked),支持按规则 ID 筛选
+// 知识库页:文章列表 + Markdown 渲染(marked),支持按症状、正文或规则号搜索
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { marked } from 'marked';
 import { api } from '../api/endpoints';
 import type { KbArticle } from '../api/types';
-import { toastApiError } from '../components/toast';
+
+
+function renderArticle(content: string) {
+  const renderer = new marked.Renderer();
+  renderer.html = ({ text }) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+  renderer.image = () => '';
+  const link = renderer.link.bind(renderer);
+  renderer.link = token => /^https?:\/\//i.test(token.href) ? link(token) : renderer.parser.parseInline(token.tokens);
+  return marked.parse(stripFrontmatter(content), { async: false, renderer });
+}
 
 function stripFrontmatter(md: string): string {
   return md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
@@ -16,13 +25,13 @@ function articleId(a: KbArticle): string {
 
 export default function KbPage() {
   const [params, setParams] = useSearchParams();
-  const ruleParam = params.get('rule_id') ?? '';
+  const ruleParam = params.get('q') ?? params.get('rule_id') ?? '';
   const articleParam = params.get('article_id') ?? '';
   const [ruleInput, setRuleInput] = useState(ruleParam);
   const [articles, setArticles] = useState<KbArticle[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [current, setCurrent] = useState<KbArticle | null>(null);
-  const [html, setHtml] = useState('');
+  const [bodyError, setBodyError] = useState('');
   const [loadingContent, setLoadingContent] = useState(false);
 
   useEffect(() => {
@@ -32,12 +41,14 @@ export default function KbPage() {
   useEffect(() => {
     let alive = true;
     setArticles(null);
+    setCurrent(null);
+    setBodyError('');
     setError(null);
     api
       .kbArticles(ruleParam || undefined)
       .then((a) => {
         if (!alive) return;
-        setArticles(Array.isArray(a) ? a : a && typeof a === 'object' ? [a as KbArticle] : []);
+        setArticles(a);
       })
       .catch((e: unknown) => alive && setError(e instanceof Error ? e.message : String(e)));
     return () => {
@@ -45,90 +56,42 @@ export default function KbPage() {
     };
   }, [ruleParam]);
 
-  const open = async (a: KbArticle) => {
-    setCurrent(a);
-    setLoadingContent(true);
-    setHtml('');
-    try {
-      let content = a.content;
-      if (!content) {
-        const id = articleId(a);
-        if (id && id !== a.title) {
-          try {
-            const one = await api.kbArticleById(id);
-            if (one?.content) {
-              content = one.content;
-              setCurrent(one);
-            }
-          } catch {
-            /* 尝试下一种方式 */
-          }
-        }
-      }
-      if (!content && a.rule_ids?.length) {
-        try {
-          const list = await api.kbArticles(a.rule_ids[0]);
-          const hit = (Array.isArray(list) ? list : []).find((x) => articleId(x) === articleId(a) && x.content);
-          if (hit?.content) content = hit.content;
-        } catch {
-          /* 忽略 */
-        }
-      }
-      if (!content) {
-        setHtml('<p class="dim">未能获取文章正文(后端未提供内容)。</p>');
-      } else {
-        setHtml(marked.parse(stripFrontmatter(content), { async: false }) as string);
-      }
-    } catch (e) {
-      toastApiError(e, '文章加载失败');
-      setHtml('<p class="err-text">文章加载失败。</p>');
-    } finally {
-      setLoadingContent(false);
-    }
-  };
+  const selected = articleParam || (articles?.length ? articleId(articles[0]) : '');
 
   useEffect(() => {
-    if (!articleParam) return;
     let alive = true;
-    setLoadingContent(true);
-    api
-      .kbArticleById(articleParam)
-      .then((article) => {
-        if (!alive) return;
-        if (!article) {
-          setHtml('<p class="dim">文章不存在。</p>');
-          return;
-        }
-        setCurrent(article);
-        setHtml(marked.parse(stripFrontmatter(article.content ?? ''), { async: false }) as string);
-      })
-      .catch((e: unknown) => alive && toastApiError(e, '文章加载失败'))
-      .finally(() => alive && setLoadingContent(false));
-    return () => {
-      alive = false;
-    };
-  }, [articleParam]);
+    setBodyError('');
+    setCurrent(null);
+    setLoadingContent(Boolean(selected));
+    if (!selected) return;
+    api.kbArticleById(selected).then(article => {
+      if (!alive) return;
+      if (article) setCurrent(article);
+      else setBodyError('找不到文章，请重新选择。');
+    }).catch(() => {
+      if (alive) setBodyError('文章加载失败，请检查知识库目录。');
+    }).finally(() => {
+      if (alive) setLoadingContent(false);
+    });
+    return () => { alive = false; };
+  }, [selected, ruleParam]);
 
-  // 有 rule_id 查询时自动打开第一篇
-  useEffect(() => {
-    if (articles && articles.length > 0 && !current && !articleParam) void open(articles[0]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [articles]);
+  const search = () => setParams(ruleInput.trim() ? { q: ruleInput.trim() } : {});
 
   return (
     <div className="kb-layout">
       <div className="kb-list">
         <div className="kb-list-head">
           <input
-            placeholder="按规则 ID 筛选,如 R01"
+            aria-label="知识库搜索" placeholder="症状、正文或规则号，如 R01"
             value={ruleInput}
             onChange={(e) => setRuleInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') setParams(ruleInput.trim() ? { rule_id: ruleInput.trim() } : {});
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) search();
             }}
           />
-          <button className="btn small" onClick={() => setParams(ruleInput.trim() ? { rule_id: ruleInput.trim() } : {})}>
-            筛选
+          <button className="btn small" onClick={search}>
+            搜索
           </button>
           {ruleParam && (
             <button className="btn small" onClick={() => setParams({})}>
@@ -150,31 +113,35 @@ export default function KbPage() {
           </div>
         ) : (
           articles.map((a, i) => (
-            <div
+            <button
               key={articleId(a) + i}
               className={`kb-item${current && articleId(current) === articleId(a) ? ' active' : ''}`}
-              onClick={() => void open(a)}
+              onClick={() => setParams({ ...(ruleParam ? { q: ruleParam } : {}), article_id: articleId(a) })}
             >
               <div className="kb-title">{a.title}</div>
               <div className="kb-meta">
+                <span>{a.kind === 'topic' ? '人工排查专题' : '规则说明'}</span>
+                {a.pending_review && <span>待人工审核</span>}
                 {(a.rule_ids ?? []).map((r) => (
                   <span key={r} className="rule-chip mono">
-                    {r}
+                    {r.split('_')[0]}
                   </span>
                 ))}
                 {a.severity ? <span className="dim">{a.severity}</span> : null}
               </div>
-            </div>
+            </button>
           ))
         )}
       </div>
       <div className="kb-content">
         {loadingContent ? (
           <div className="dim">加载中…</div>
+        ) : bodyError ? (
+          <div className="err-text">{bodyError}</div>
         ) : current ? (
           <>
             <h2 className="kb-article-title">{current.title}</h2>
-            <div className="article" dangerouslySetInnerHTML={{ __html: html }} />
+            <div className="article" dangerouslySetInnerHTML={{ __html: renderArticle(current.content ?? '') }} />
           </>
         ) : (
           <div className="dim">从左侧选择一篇文章</div>

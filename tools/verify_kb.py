@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-r"""知识库第一批文章验证:解析 + 与规则注册表对账。
+r"""知识库文章验证:解析 + 与规则注册表对账。
 
 用法:backend\\.venv\\Scripts\\python.exe tools\\verify_kb.py
 检查项:
-  1. 默认 kb_dir 下文章数 >= 35 且全部解析成功(frontmatter 完整);
-  2. 26 篇规则文章的 rule_ids 与 registry 精确一致;
+  1. 默认 kb_dir 下文章数 >= 124 且全部解析成功(frontmatter 完整);
+  2. 50 篇规则文章的 rule_ids 与 registry 精确一致;
   3. registry 全部 rule_id 被规则文章覆盖;
   4. 专题文章 rule_ids 为空或均为 registry 中存在的 ID;
   5. 每篇正文顶部有「AI 起草,未经人工审核」标注;
@@ -52,13 +52,37 @@ RULE_ARTICLES = {
     "smb-session-failure": "S24_SMB_SESSION_FAILURE",
     "sip-server-failure": "S25_SIP_SERVER_FAILURE",
     "http2-stream-error": "S26_HTTP2_STREAM_ERROR",
+    "rule-dns-refused": "S27_DNS_REFUSED",
+    "rule-dns-truncated": "P28_DNS_TRUNCATED",
+    "rule-dns-formerr": "S29_DNS_FORMERR",
+    "rule-dest-unreachable": "S30_DEST_UNREACHABLE",
+    "rule-hop-limit": "P31_HOP_LIMIT",
+    "rule-arp-no-reply": "S32_ARP_NO_REPLY",
+    "rule-http-forbidden": "P33_HTTP_FORBIDDEN",
+    "rule-http-rate-limit": "P34_HTTP_RATE_LIMIT",
+    "rule-proxy-challenge": "S35_PROXY_CHALLENGE",
+    "rule-http-slow": "P36_HTTP_SLOW",
+    "rule-dhcpv6-status": "S37_DHCPV6_STATUS",
+    "rule-eap-failure": "S38_EAP_FAILURE",
+    "rule-radius-reject": "S39_RADIUS_REJECT",
+    "rule-wlan-assoc-denied": "S40_WLAN_ASSOC_DENIED",
+    "rule-wlan-retries": "P41_WLAN_RETRIES",
+    "rule-sip-media-reject": "S42_SIP_MEDIA_REJECT",
+    "rule-sip-register-denied": "S43_SIP_REGISTER_DENIED",
+    "rule-rtp-sequence-gaps": "P44_RTP_SEQUENCE_GAPS",
+    "rule-rtcp-loss": "P45_RTCP_LOSS",
+    "rule-bgp-notification": "S46_BGP_NOTIFICATION",
+    "rule-ipv4-ce": "P47_IPV4_CE",
+    "rule-bfd-down": "S48_BFD_DOWN",
+    "rule-tcp-ack-train": "P49_TCP_ACK_TRAIN",
+    "rule-time-reversal": "U50_TIME_REVERSAL",
 }
 
 
 def main() -> int:
     articles = scan_articles()  # 默认 kb_dir = <项目根>/docs/kb
     print(f"[1] 默认 kb_dir 扫描到文章 {len(articles)} 篇")
-    ok = len(articles) >= 35
+    ok = len(articles) >= 124
 
     by_id = {a["id"]: a for a in articles}
 
@@ -67,6 +91,9 @@ def main() -> int:
     for a in articles:
         if not a["title"] or a["title"] == a["id"]:
             bad_meta.append(f"{a['id']}: title 缺失")
+        expected_kind = "rule" if a["id"] in RULE_ARTICLES else "topic"
+        if a["kind"] != expected_kind:
+            bad_meta.append(f"{a['id']}: 应标注为 {expected_kind}")
         if not a["protocols"]:
             bad_meta.append(f"{a['id']}: protocols 缺失")
         if not a["symptoms"]:

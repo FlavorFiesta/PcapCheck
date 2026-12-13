@@ -17,25 +17,29 @@ export default function FollowStream({ captureId, stream, proto, onJump, onClose
   const [data, setData] = useState<FollowResp | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const ctrl = new AbortController();
     setLoading(true);
+    setData(null);
     setError(null);
     api
       .follow(captureId, stream, proto, ctrl.signal)
       .then((r) => {
+        if (ctrl.signal.aborted) return;
         setData(r);
         setLoading(false);
       })
       .catch((e: unknown) => {
+        if (ctrl.signal.aborted) return;
         if ((e as Error)?.name === 'AbortError') return;
         setError(e instanceof Error ? e.message : String(e));
         setLoading(false);
       });
     return () => ctrl.abort();
-  }, [captureId, stream, proto]);
+  }, [captureId, stream, proto, attempt]);
 
   const msgs = data?.messages ?? [];
   const v = useVirtualizer({
@@ -70,8 +74,9 @@ export default function FollowStream({ captureId, stream, proto, onJump, onClose
           加载中…
         </div>
       ) : error ? (
-        <div className="err-text" style={{ padding: 10 }}>
-          加载失败:{error}
+        <div style={{ padding: 10 }} role="alert">
+          <p className="err-text">流追踪加载失败：{error}</p>
+          <button className="btn small" onClick={() => setAttempt(n => n + 1)}>重试流追踪</button>
         </div>
       ) : msgs.length === 0 ? (
         <div className="dim" style={{ padding: 10 }}>

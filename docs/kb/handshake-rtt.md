@@ -2,6 +2,7 @@
 title: TCP 握手 RTT 异常(SYN→SYN-ACK 过慢)
 rule_ids: [S11_HANDSHAKE_RTT]
 protocols: [TCP]
+aliases: [延迟高, 高延迟, 网络延迟, RTT高]
 symptoms: 建连慢、每次请求都要等、高峰期偶发超时、接口首次调用慢
 severity: 中(疑似)
 ---

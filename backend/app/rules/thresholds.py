@@ -24,10 +24,10 @@ R05_MIN_MACS = 2
 R06_NAK_MSG = 6
 R06_DECLINE_MSG = 4
 
-# R07 持续零窗口
+# R07 重复零窗口通告与窗口占满提示（同流、同方向）
 R07_ZERO_WINDOW_MIN = 3          # zero_window 帧数阈值
-R07_WINDOW_FULL_MIN = 5          # window_full 帧数阈值
-R07_MIN_DURATION_SEC = 3.0       # 或零窗口现象持续秒数
+R07_WINDOW_FULL_MIN = 5          # 同流同方向 window_full 提示阈值，不用于确诊零窗口
+R07_MIN_DURATION_SEC = 3.0       # 至少两次同方向零窗口通告的时间跨度，非连续停顿时长
 
 # ---- 疑似 ----
 # S08 乱序比例异常:(count>=5 且 ratio>=0.10) 或 (count>=2 且 ratio>=0.20)
@@ -56,3 +56,19 @@ P14_RATIO = 0.05
 
 # P15 RTP 单向音频
 P15_MIN_FRAMES = 10
+
+# 新增观测规则的提示门槛，不代表协议失败或业务 SLA。
+S32_REQUESTS = 3
+S32_WINDOW_SEC = 5
+S32_MIN_SPAN_SEC = 1
+S32_WAIT_SEC = 2
+S35_CHALLENGES = 3
+P36_RESPONSE_SEC = 3
+P41_MIN_FRAMES = 20
+P41_RETRY_RATIO = 0.25
+P44_MIN_SEQUENCES = 20
+P44_MIN_MISSING = 2
+P44_RESET_DELTA = 512
+P45_MIN_FRACTION = 13  # RTCP 区间丢失比例以 1/256 为单位
+P49_ACK_NUMBER = 3
+U50_REVERSAL_SEC = 0.1

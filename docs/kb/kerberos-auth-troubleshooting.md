@@ -2,6 +2,8 @@
 title: Kerberos 与域认证网络排查
 rule_ids: []
 protocols: [Kerberos, DNS, TCP, UDP, SMB]
+kind: topic
+aliases: [域登录失败, 域认证, 身份验证]
 symptoms: 共享认证失败、登录循环、访问域内服务时回退身份验证
 severity: 中
 ---

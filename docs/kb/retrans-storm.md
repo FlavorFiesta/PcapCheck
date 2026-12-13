@@ -2,6 +2,7 @@
 title: TCP 重传风暴
 rule_ids: [R01_RETRANS_STORM]
 protocols: [TCP]
+aliases: [丢包, 重传, 重复ACK, TCP重传, retransmission]
 symptoms: 上网卡顿、传输反复停顿、应用超时、下载速度骤降
 severity: 高(确诊)
 ---
@@ -10,16 +11,16 @@ severity: 高(确诊)
 
 ## 机理
 
-发送端在收到重复 ACK 或重传超时(RTO)后重发已发出的报文段。少量重传属正常拥塞控制;短时间内大量重传说明路径持续丢包,吞吐量会被 TCP 退避算法压垮,表现为业务卡顿、超时。
+发送端可能因重复 ACK 或等待确认超时重发数据。抓包中的重传标记也受采集位置、镜像重复和乱序影响，需结合 ACK 进展和两端记录核实。
 
 ## 判断标准
 
-报文快速分析工具规则 R01(确诊):重传帧数 ≥10,或重传帧数 ≥5 且占 TCP 帧比例 ≥15%。低于该量级按 P14(趋势)处理。
+R01 汇总全抓包 TCP 帧。重传至少 10 帧，或至少 5 帧且占比至少 15% 时命中。即使 1,000 帧中只有 10 帧重传也能触发。该规则没有限定时间窗口，可与 P14 同时命中，不能单独证明持续丢包。
 
 ## 报文证据特征
 
-- Wireshark 显示过滤器 `tcp.analysis.retransmission` 命中;伴随标签 `tcp.analysis.fast_retransmission`(3 个重复 ACK 触发)或 `tcp.analysis.rto`(超时触发)。
-- 重传帧的 `tcp.seq` 与此前某帧相同,`tcp.len` 亦相同。
+- 用 `tcp.analysis.retransmission` 定位候选帧，核对相邻 ACK 与时间间隔。参阅 [Wireshark TCP 分析](https://www.wireshark.org/docs/wsug_html_chunked/ChAdvTCPAnalysis.html)。
+- 比较同方向报文的序号范围，检查数据是否重叠。分段变化时长度可能不同。
 - 常见伴随 `tcp.analysis.lost_segment`(接收端视角的序号缺口)与大量 `tcp.analysis.duplicate_ack`。
 
 ## 排查步骤

@@ -10,7 +10,8 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
-from .. import analysis, db, llm
+from .. import analysis, db, llm, capture_quality, kb
+from ..report_presentation import display_stats, present_findings
 from ..rules.base import TIER_ZH
 from ..settings import load_settings
 
@@ -30,12 +31,8 @@ def _brief_text(rep: dict) -> str:
     if not isinstance(findings, list):
         findings = []
 
-    capture_name = str(rep.get("capture_name") or "").lower()
-    if not findings and "benign" in capture_name and "dns" in capture_name:
-        return ("这是一份良性（健康）DNS 流量基线样本，未命中报文检查规则引擎的任何确诊 / 疑似 / 潜在规则，"
-                "属于合成测试负样本，预期输出“无故障”。")
     if not findings:
-        return "本次抓包未命中报文检查规则引擎的确诊 / 疑似 / 潜在规则，当前未发现规则定义范围内的异常。"
+        return "本次抓包未命中报文检查规则引擎的确诊 / 疑似 / 潜在规则；未命中规则不等于网络健康，请结合抓包质量和分析范围核验。"
 
     counts = {
         "confirmed": sum(1 for f in findings if isinstance(f, dict) and f.get("tier") == "confirmed"),
@@ -65,6 +62,8 @@ def _load(report_id: str) -> dict:
     except json.JSONDecodeError:
         rep["coverage"] = None
     rep["brief"] = _brief_text(rep)
+    rep['findings'] = present_findings(rep['findings'])
+    rep['quality_overview'] = capture_quality.overview(rep)
     return rep
 
 
@@ -92,13 +91,21 @@ def list_reports(capture_id: Optional[str] = Query(None)):
         except json.JSONDecodeError:
             rep["coverage"] = None
         rep["brief"] = _brief_text(rep)
+        rep['findings'] = present_findings(rep['findings'])
+        rep['quality_overview'] = capture_quality.overview(rep)
         out.append(rep)
     return {"reports": out}
 
 
 @router.get("/reports/{report_id}")
 def report_detail(report_id: str):
-    return _load(report_id)
+    rep = _load(report_id)
+    linked = [f for f in rep.get('findings') or [] if isinstance(f, dict) and f.get('kb_ids')]
+    if linked:
+        titles = {a['id']: a['title'] for a in kb.scan_articles()}
+        for finding in linked:
+            finding['kb_titles'] = {i: titles[i] for i in finding['kb_ids'] if i in titles}
+    return rep
 
 
 @router.post("/reports/{report_id}/ai")
@@ -112,14 +119,15 @@ def report_ai(report_id: str):
         cap_row = db.query_one("SELECT * FROM captures WHERE id=?", (rep["capture_id"],))
         if cap_row is None:
             raise HTTPException(404, f"capture 不存在:{rep['capture_id']}")
-        text = llm.generate_direct_analysis(
-            db.row_to_dict(cap_row), analysis._load_frames(rep["capture_id"]), settings)
+        capture = db.row_to_dict(cap_row)
+        frames = analysis._load_ai_sample(rep["capture_id"], int(capture.get("frame_count") or 0))
+        text = llm.generate_direct_analysis(capture, frames, settings)
     else:
         text = llm.generate_narrative(rep.get("findings") or [], rep.get("summary") or "", settings)
     if not text:
         raise HTTPException(502, "AI 未返回有效分析,请检查云端 API 配置或网络")
     db.execute("UPDATE reports SET narrative=? WHERE id=?", (text, report_id))
-    return _load(report_id)
+    return report_detail(report_id)
 
 
 @router.delete("/reports/{report_id}")
@@ -135,7 +143,12 @@ def _coverage_lines_md(coverage) -> list:
     if not coverage:
         return []
     if coverage.get("mode") == "ai_direct":
-        return [f"- 分析方式:AI 直达分析(跳过本地规则引擎和知识库关联),共使用 {coverage.get('frame_count', 0)} 帧摘要。"]
+        sampled = coverage.get('sampled_frames')
+        sample_text = f"实际抽样 {sampled} 帧" if sampled is not None else "抽样数量未记录"
+        total = coverage.get('frame_count')
+        return [f"- 分析方式:AI 直达分析(跳过本地规则引擎和知识库关联),抓包共 {total if total is not None else '未记录'} 帧，{sample_text}。"]
+    if any(coverage.get(key) is None for key in ('expert_errors', 'expert_warns', 'unconsumed')):
+        return ['- 未记录完整的专家告警覆盖统计，不能视为零告警或全覆盖。']
     n, m, k = coverage.get("expert_errors", 0), coverage.get("expert_warns", 0), coverage.get("unconsumed", 0)
     lines = [f"- 覆盖范围:专家层 error/warn 帧共 {n + m}"
              f"(error {n} / warn {m}),其中 {k} 帧超出 V1 规则范围未判定。"]
@@ -151,6 +164,8 @@ def _report_markdown(rep: dict, capture: Optional[dict]) -> str:
     lines = [
         f"# 报文检查诊断报告:{rep['id']}",
         "",
+        "> 原文导出，未脱敏。分享前请检查文件名、网络地址与诊断内容。",
+        "",
         f"- 生成时间:{_fmt_ts(rep['created_at'])}",
         f"- 抓包文件:{capture['name'] if capture else rep['capture_id']}"
         f"({capture['frame_count']} 帧)" if capture else "",
@@ -159,6 +174,11 @@ def _report_markdown(rep: dict, capture: Optional[dict]) -> str:
         f"- 摘要:{rep.get('summary') or ''}",
         "",
     ]
+    panel = capture_quality.overview(rep)
+    lines += ['## 抓包质量概览', '']
+    lines += [f"- {item['label']}：{item['value']}" for item in panel['metrics']]
+    lines += [f"- {notice}" for notice in panel['notices']]
+    lines.append('')
     lines += _coverage_lines_md(rep.get("coverage"))
     lines.append("")
     for f in rep.get("findings") or []:
@@ -167,13 +187,12 @@ def _report_markdown(rep: dict, capture: Optional[dict]) -> str:
         lines.append("")
         lines.append(f"- 规则:`{f.get('rule_id')}`(档位:{f.get('tier')})")
         ev = f.get("evidence_frames") or []
-        lines.append(f"- 证据帧(共 {len(ev)}):{', '.join(map(str, ev[:20]))}"
-                     + ("…" if len(ev) > 20 else ""))
+        lines.append(f"- 证据帧(共 {len(ev)}):{', '.join(map(str, ev))}")
         stats = f.get("stats") or {}
         if stats:
             lines.append("- 关键统计:")
-            for k, v in stats.items():
-                lines.append(f"  - {k}: {v}")
+            for item in display_stats(f):
+                lines.append(f"  - {item['label']} ({item['key']}): {item['value']}")
         if f.get("suggestion"):
             lines.append(f"- 处置建议:{f['suggestion']}")
         if f.get("kb_ids"):
@@ -190,8 +209,9 @@ def _report_markdown(rep: dict, capture: Optional[dict]) -> str:
 def _coverage_lines_html(coverage) -> list:
     if not coverage:
         return []
-    if coverage.get("mode") == "ai_direct":
-        return [f"<p><b>分析方式:</b>AI 直达分析(跳过本地规则引擎和知识库关联),共使用 {coverage.get('frame_count', 0)} 帧摘要。</p>"]
+    if coverage.get("mode") == "ai_direct" or any(
+            coverage.get(key) is None for key in ('expert_errors', 'expert_warns', 'unconsumed')):
+        return ["<p>" + html.escape(_coverage_lines_md(coverage)[0].removeprefix("- ")) + "</p>"]
     e = html.escape
     n, m, k = coverage.get("expert_errors", 0), coverage.get("expert_warns", 0), coverage.get("unconsumed", 0)
     parts = [f"<p><b>覆盖范围:</b>专家层 error/warn 帧共 {n + m}"
@@ -212,15 +232,21 @@ def _report_html(rep: dict, capture: Optional[dict]) -> str:
         f"<title>报文检查诊断报告 {e(str(rep['id']))}</title>",
         "<style>body{font-family:'Microsoft YaHei',sans-serif;margin:32px;max-width:900px}",
         ".tier-confirmed{color:#b00020}.tier-suspect{color:#b26a00}.tier-potential{color:#00695c}",
-        "table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 8px}",
+        "table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{border:1px solid #ccc;padding:4px 8px}body{overflow-wrap:anywhere}small{color:#555}",
         "</style></head><body>",
         f"<h1>报文检查诊断报告:{e(str(rep['id']))}</h1>",
+        "<p><strong>原文导出，未脱敏。</strong>分享前请检查文件名、网络地址与诊断内容。</p>",
         f"<p>生成时间:{e(_fmt_ts(rep['created_at']))} | "
         f"抓包文件:{e(str(capture['name'] if capture else rep['capture_id']))}</p>",
         f"<p><b>分析方式:</b>{e('AI 直达分析(跳过本地规则和知识库)' if rep.get('analysis_mode') == 'ai_direct' else '本地规则引擎')}</p>",
         f"<p><b>简报:</b>{e(rep.get('brief') or _brief_text(rep))}</p>",
         f"<p><b>摘要:</b>{e(rep.get('summary') or '')}</p>",
     ]
+    panel = capture_quality.overview(rep)
+    parts.append('<h2>抓包质量概览</h2><dl>')
+    parts += [f"<dt>{e(item['label'])}</dt><dd>{e(item['value'])}</dd>" for item in panel['metrics']]
+    parts.append('</dl>')
+    parts += [f'<p>{e(notice)}</p>' for notice in panel['notices']]
     parts += _coverage_lines_html(rep.get("coverage"))
     for f in rep.get("findings") or []:
         tier = f.get("tier")
@@ -229,12 +255,11 @@ def _report_html(rep: dict, capture: Optional[dict]) -> str:
             f"{e(str(f.get('title')))}</h2>")
         ev = f.get("evidence_frames") or []
         parts.append(f"<p>规则:<code>{e(str(f.get('rule_id')))}</code> | "
-                     f"证据帧(共 {len(ev)}):{e(', '.join(map(str, ev[:20])))}"
-                     + ("…" if len(ev) > 20 else "") + "</p>")
+                     f"证据帧(共 {len(ev)}):{e(', '.join(map(str, ev)))}</p>")
         stats = f.get("stats") or {}
         if stats:
-            rows = "".join(f"<tr><td>{e(str(k))}</td><td>{e(str(v))}</td></tr>"
-                           for k, v in stats.items())
+            rows = "".join(f"<tr><td>{e(item['label'])}<br><small>{e(item['key'])}</small></td>"
+                           f"<td>{e(item['value'])}</td></tr>" for item in display_stats(f))
             parts.append(f"<table>{rows}</table>")
         if f.get("suggestion"):
             parts.append(f"<p><b>处置建议:</b>{e(str(f['suggestion']))}</p>")

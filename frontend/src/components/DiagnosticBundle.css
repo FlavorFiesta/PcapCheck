@@ -1,0 +1,11 @@
+.diagnostic-bundle { margin-top: 32px; padding-top: 24px; border-top: 1px solid #2b3140; }
+.diagnostic-bundle p { max-width: 75ch; line-height: 1.7; overflow-wrap: anywhere; }
+.diagnostic-option { display: flex; gap: 8px; align-items: center; line-height: 1.7; }
+.diagnostic-option input { accent-color: #4f8cff; }
+.diagnostic-actions { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin: 16px 0; }
+.diagnostic-preview { max-height: 480px; overflow: auto; padding: 16px; background: #14161b; scrollbar-color: #616d83 #14161b; }
+.diagnostic-preview section + section { margin-top: 24px; padding-top: 16px; border-top: 1px solid #2b3140; }
+.diagnostic-preview h4 { margin: 0 0 8px; overflow-wrap: anywhere; }
+.diagnostic-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .875rem; line-height: 1.6; }
+.diagnostic-bundle :is(input,button):focus-visible { outline: 2px solid #80b1ff; outline-offset: 3px; }
+.diagnostic-bundle button:disabled { opacity: .55; cursor: not-allowed; }

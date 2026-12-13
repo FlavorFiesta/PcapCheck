@@ -12,12 +12,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = [
-    '.gitignore', '.gitattributes', 'LICENSE', 'README.md', 'CONTRIBUTING.md',
+    '.gitignore', '.gitattributes', 'LICENSE', 'README.md', 'CHANGELOG.md', 'CONTRIBUTING.md',
     'SECURITY.md', 'THIRD_PARTY_NOTICES.md', 'pytest.ini', 'start.bat', 'start_desktop.bat',
     'backend/requirements.txt', 'backend/requirements-build.txt',
     'frontend/.gitignore', 'frontend/package.json', 'frontend/package-lock.json',
     'frontend/index.html', 'frontend/tsconfig.json', 'frontend/vite.config.ts',
     'frontend/scripts/smoke.tsx', 'frontend/scripts/smoke-run.cjs',
+    'frontend/scripts/switching-tests.tsx',
     'packaging/PcapCheck.iss', 'packaging/backend_service.py',
     'packaging/build_windows.ps1', 'packaging/collect_licenses.py', 'packaging/pcapcheck.ico',
     'packaging/languages/ChineseSimplified.isl', 'packaging/languages/LICENSE.txt',
@@ -25,10 +26,12 @@ FILES = [
     'tools/verify_kb.py', 'tools/review_checks.py', 'tools/gen_synthetic.py',
     'tools/check_public_source.py', 'tools/export_public_source.py',
     'docs/GETTING_STARTED.md', 'docs/TESTING.md', 'docs/RELEASING.md', 'docs/GITHUB_PUBLISH.md',
+    'docs/VERSION_PLAN.md', 'docs/IMPLEMENTATION_1_1.md', 'docs/KB_REVIEW.md',
 ]
 TREES = {'backend/app': {'.py'}, 'desktop_gui': {'.py'},
          'frontend/src': {'.ts', '.tsx', '.css', '.svg'},
          'docs/kb': {'.md'}, '.github': {'.yml', '.yaml', '.md'},
+         'docs/superpowers/specs': {'.md'}, 'docs/superpowers/plans': {'.md'},
          'packaging/runtime-licenses': {'.txt', '.json'}}
 
 

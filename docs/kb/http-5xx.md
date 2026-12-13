@@ -2,6 +2,7 @@
 title: HTTP 5xx 服务端错误集中
 rule_ids: [S12_HTTP_5XX]
 protocols: [HTTP]
+aliases: [HTTP 500, HTTP 502, HTTP 503, HTTP 504, 502, 504, 网关超时]
 symptoms: 页面偶发报错、接口返回 500/502/504、运维群报障集中于某系统
 severity: 中(疑似)
 ---
@@ -22,10 +23,10 @@ severity: 中(疑似)
 - 502/504 响应体常含 nginx/Apache/网关标识,说明错误由代理层产生而非应用本身。
 - 504 前常见请求发出后长时间无响应(对照 `frame.time_relative`);502 可能伴随同主机新连接被 RST(联动 R02)。
 
-## 排查步骤
+## 排查步骤（PowerShell）
 
-1. 列出全部 5xx 请求:`tshark -r <文件>.pcap -Y "http.response.code>=500" -T fields -e frame.number -e frame.time_relative -e ip.dst -e http.host -e http.request.uri -e http.response.code`
-2. 按状态码与 URI 聚类:`tshark -r <文件>.pcap -Y "http.response.code>=500" -T fields -e http.response.code -e http.host | sort | uniq -c | sort -rn`
+1. 列出全部 5xx 请求:`tshark -r "capture.pcap" -Y "http.response.code>=500" -T fields -e frame.number -e frame.time_relative -e ip.dst -e http.host -e http.request.uri -e http.response.code`
+2. 按状态码与主机字段分组，响应中主机字段可能为空:`tshark -r "capture.pcap" -Y "http.response.code>=500" -T fields -e http.response.code -e http.host | Group-Object | Sort-Object Count -Descending`
 3. 测量失败请求的响应时延,504 型看是否集中在固定超时值(如 30s/60s)。
 4. 结合时间点查应用日志、数据库/缓存健康度;502/504 优先核对反向代理 upstream 配置与后端进程存活。
 

@@ -6,7 +6,7 @@ import time
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .. import tshark_service
 from .. import db
@@ -31,17 +31,16 @@ def live_interfaces():
 
 class LiveStartBody(BaseModel):
     iface: str
-    frame_limit: Optional[int] = None
-    # Compatibility for older web clients; the native UI uses frame_limit.
-    snaplen: Optional[int] = None
+    frame_limit: Optional[int] = Field(default=None, ge=1, le=1000000)
+    snaplen: Optional[int] = Field(default=None, ge=1, le=262144)
 
 
 @router.post("/live/start")
 def live_start(body: LiveStartBody):
     try:
-        frame_limit = body.frame_limit if body.frame_limit is not None else body.snaplen
-        info = MANAGER.start(body.iface, frame_limit,
-                             tshark_path=load_settings().get("tshark_path"))
+        info = MANAGER.start(body.iface, body.frame_limit,
+                             tshark_path=load_settings().get("tshark_path"),
+                             snaplen=body.snaplen)
     except RuntimeError as e:
         raise HTTPException(409, str(e))
     return {"started": True, **info}

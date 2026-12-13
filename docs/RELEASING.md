@@ -21,7 +21,7 @@ backend/.venv/Scripts/python.exe -m pip install -r backend/requirements-build.tx
 
 可选 `-BundleTshark` 会从本机 Wireshark 安装目录复制运行时。分发该版本前，保存实际 TShark 版本、构建信息、对应源码、GPL 与全部附属组件许可，并按 GPL 要求提供对应源码。不能只附一个主页链接代替应履行的源码义务。没有核实授权时不要捆绑 Npcap 安装器。
 
-1.0.8 是包含开源准备修改的新构建。历史 1.0.7 EXE/ZIP 不包含这些修改，不应代替本版安装包上传。
+升级前请等待导入完成，退出应用并备份 data 目录。1.1.0 保留历史报告和配置，首次启动后端时会检查中断的导入任务。
 
 ## GitHub Release
 

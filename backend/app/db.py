@@ -34,7 +34,9 @@ CREATE TABLE IF NOT EXISTS captures(
   protocols TEXT,          -- json: ["TCP","DNS",...]
   created_at REAL,
   status TEXT,             -- importing | ready | error
-  error TEXT
+  error TEXT,
+  decoder_version TEXT,    -- verified import-time TShark version; NULL for legacy/unknown
+  import_fingerprint TEXT  -- immutable application pipeline identity at import; legacy NULL
 );
 CREATE TABLE IF NOT EXISTS frames(
   capture_id TEXT,
@@ -67,10 +69,13 @@ CREATE TABLE IF NOT EXISTS reports(
 CREATE INDEX IF NOT EXISTS idx_frames_stream ON frames(capture_id, stream);
 """
 
-# 旧库平滑迁移:reports 表补 coverage 列(已存在则忽略)
+# Check each column explicitly; unrelated migration errors must remain visible.
 _MIGRATIONS = (
-    "ALTER TABLE reports ADD COLUMN coverage TEXT",
-    "ALTER TABLE reports ADD COLUMN analysis_mode TEXT DEFAULT 'rules'",
+    ('reports', 'coverage', 'TEXT'),
+    ('reports', 'analysis_mode', "TEXT DEFAULT 'rules'"),
+    ('captures', 'decoder_version', 'TEXT'),
+    ('captures', 'import_fingerprint', 'TEXT'),
+    ('captures', 'import_pid', 'INTEGER'),
 )
 
 
@@ -80,11 +85,12 @@ def init_db() -> None:
         migrate_legacy_database(LEGACY_DB_PATH, DB_PATH)
     with _conn() as conn:
         conn.executescript(_SCHEMA)
-        for sql in _MIGRATIONS:
-            try:
-                conn.execute(sql)
-            except sqlite3.OperationalError:
-                pass  # 列已存在
+        # Serialize the check-and-alter across simultaneous backend startups.
+        conn.execute('BEGIN IMMEDIATE')
+        for table, column, declaration in _MIGRATIONS:
+            columns = {row['name'] for row in conn.execute(f'PRAGMA table_info({table})')}
+            if column not in columns:
+                conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {declaration}')
 
 
 def migrate_legacy_database(old: Path, new: Path) -> None:

@@ -1,7 +1,7 @@
 // 选中帧相关信息(概览):关键字段 + 分析标记 + Expert + 追踪流入口
 import type { FrameRow } from '../api/types';
 import { absTime } from '../lib/format';
-import { expertItems, toStringArray } from '../lib/frameClass';
+import { streamProtocol, expertItems, toStringArray } from '../lib/frameClass';
 
 interface Props {
   frame: FrameRow | null;
@@ -19,6 +19,7 @@ export default function FrameInfoPanel({ frame, onFollow }: Props) {
       </div>
     );
   }
+  const transport = streamProtocol(frame);
   const analysis = toStringArray(frame.analysis);
   const expert = expertItems(frame.expert);
   return (
@@ -57,12 +58,12 @@ export default function FrameInfoPanel({ frame, onFollow }: Props) {
           <div className="kv">
             <span className="k">追踪流</span>
             <span className="v">
-              <button className="btn small" onClick={() => onFollow(frame.stream as number, 'tcp')}>
-                TCP 流
-              </button>{' '}
-              <button className="btn small" onClick={() => onFollow(frame.stream as number, 'udp')}>
-                UDP 流
-              </button>
+              {!transport && '选择协议 '}
+              {(['tcp', 'udp'] as const).map(proto => (!transport || transport === proto) &&
+                <button key={proto} className="btn small" onClick={() => onFollow(frame.stream!, proto)}>
+                  {proto.toUpperCase()} 流
+                </button>)}
+
             </span>
           </div>
         )}

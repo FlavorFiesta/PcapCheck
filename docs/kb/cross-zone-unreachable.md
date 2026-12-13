@@ -1,7 +1,9 @@
 ---
 title: 跨区访问不通(办公网 ↔ 数据中心 / DMZ)专题
-rule_ids: [R02_SERVER_RST, S11_HANDSHAKE_RTT, S09_MTU_BLACKHOLE]
+rule_ids: [R02_SERVER_RST, S11_HANDSHAKE_RTT, S09_MTU_BLACKHOLE, S18_TCP_CONNECT_TIMEOUT]
 protocols: [TCP, ICMP, DNS, ARP]
+kind: topic
+aliases: [网络不通, 防火墙, 断网, 访问不通, 上不了网, 跨网段不通]
 symptoms: 跨网段系统打不开、间歇性通断、ping 通业务不通、只通小包
 severity: 高
 ---
@@ -10,20 +12,20 @@ severity: 高
 
 ## 机理
 
-跨区流量必经防火墙/路由策略,「不通」按止步阶段分四类:DNS 解析失败(名字阶段)、请求未到达对端(ACL/路由无回程)、请求可达但响应不回(NAT 错配/回程路由)、握手成后应用拒绝(服务或安全策略)。两端同时抓包看报文「死在哪一跳」是最快的定位法,.ping 通只证明 ICMP 路径,不代表 TCP 业务路径。
+跨区流量必经防火墙/路由策略,「不通」按止步阶段分四类:DNS 解析失败(名字阶段)、请求未到达对端(ACL/路由无回程)、请求可达但响应不回(NAT 错配/回程路由)、握手成后应用拒绝(服务或安全策略)。两端同时抓包看报文「死在哪一跳」有助于缩小范围。ping 通只证明 ICMP 路径,不代表 TCP 业务路径。
 
 ## 判断标准(报文特征)
 
-- 客户端侧只见 SYN(`tcp.flags.syn==1 && tcp.flags.ack==0`)反复重传、无 SYN-ACK:ACL 拦截或回程路由缺失。
+- 客户端侧只见 SYN(`tcp.flags.syn==1 && tcp.flags.ack==0`)反复重传、无 SYN-ACK（S18）。先检查采集方向，再核对服务端是否收到请求、响应是否经过回程路径及策略设备。
 - 收到 `icmp.type==3` 且 code==13(Admin Prohibited):策略明确拒绝;code==1(Host Unreachable):路由不可达。
 - SYN-ACK 到达但随后被 RST(`tcp.flags.reset==1`,联动 R02):中间安全设备注入或应用层拒绝。
-- ping 通、TCP 大包不通:MTU 黑洞(联动 S09,`icmp.type==3 && icmp.code==4`)。
+- ping 通、TCP 大包不通时核查路径 MTU，单次反馈不足以证明黑洞(联动 S09,`icmp.type==3 && icmp.code==4`)。
 
 ## 报文证据特征
 
 - DNS 阶段:`dns.flags.rcode!=0` 先排除解析问题(联动 R03)。
-- 两端对齐 `frame.time_epoch`:源端有 SYN、目的端没有→中途被丢;目的端有 SYN 但响应未回到源端→回程问题。
-- 防火墙注入 RST 特征:`ip.ttl` 与真实服务端回包差异明显、RST 与 SYN-ACK 竞争到达。
+- 对齐两端 `frame.time_epoch`，核对 SYN、响应和地址转换。先排除单向镜像和漏采，再分析去程与回程。
+- 已收到 HTTP 403 时，先核对响应来自代理还是应用，对照请求路径、身份权限和访问日志。此时已有 HTTP 应答，不能直接判为端口不通。S12 不检测 403。
 
 ## 排查步骤
 

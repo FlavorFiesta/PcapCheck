@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Dict, List
 
-from . import db, kb, llm, tshark_service
+from . import db, kb, llm, tshark_service, capture_quality, comparison_context
 from . import rules as rules_pkg
 from .rules.base import Finding, RuleContext, TIER_ZH, classify_severity
 
@@ -164,6 +164,7 @@ def analyze_capture(capture_id: str, mode: str = "rules") -> str:
             "sampled_frames": len(frames),
             "note": "AI 直达分析只使用抓包摘要,未运行本地规则引擎和知识库匹配。",
         }
+        coverage['quality'] = capture_quality.from_capture(capture_id, mode, len(frames))
         report_id = uuid.uuid4().hex[:12]
         db.execute(
             "INSERT INTO reports(id,capture_id,created_at,engine,analysis_mode,findings,summary,narrative,masked,coverage) "
@@ -185,11 +186,13 @@ def analyze_capture(capture_id: str, mode: str = "rules") -> str:
 
     # 知识库兜底:按命中规则匹配文章(目录为空时得到空列表,不报错)
     kb_dir = st.get("kb_dir")
+    try:
+        by_rule = kb.match_by_rule([fd["rule_id"] for fd in findings_dicts], kb_dir)
+    except Exception:
+        log.exception("知识库关联失败")
+        by_rule = {}
     for fd in findings_dicts:
-        try:
-            fd["kb_ids"] = kb.match_kb_ids([fd["rule_id"]], kb_dir)
-        except Exception:
-            fd["kb_ids"] = []
+        fd["kb_ids"] = by_rule.get(fd["rule_id"], [])
 
     n_conf = sum(1 for f in findings_dicts if f["tier"] == "confirmed")
     n_susp = sum(1 for f in findings_dicts if f["tier"] == "suspect")
@@ -201,6 +204,11 @@ def analyze_capture(capture_id: str, mode: str = "rules") -> str:
 
     # 覆盖范围声明(不许静默漏报)
     coverage = _coverage(findings_dicts, frames)
+    coverage['quality'] = capture_quality.snapshot(frames, mode, len(frames))
+    coverage['comparison_context'] = comparison_context.report_context(cap)
+    if coverage['comparison_context']['import_fingerprint'] != comparison_context.RULES_FINGERPRINT:
+        coverage['incomplete_rule_inputs'] = True
+        summary += "导入版本不同或未知，部分规则可能缺少字段。建议重新导入原文件后诊断。"
     summary += (f"专家层 error/warn 帧共 {coverage['expert_errors'] + coverage['expert_warns']},"
                 f"其中 {coverage['unconsumed']} 帧超出 V1 规则范围未判定。")
 

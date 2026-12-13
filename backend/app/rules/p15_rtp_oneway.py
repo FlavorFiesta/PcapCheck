@@ -59,9 +59,8 @@ def check(ctx: RuleContext):
                 "duration_sec": round(duration, 3),
             },
             suggestion=(
-                "只有单方向 RTP 媒体流,通话大概率听不到对方声音:排查对端是否未回送 RTP"
-                "(防火墙/ALG 拦截、NAT 对称限制、SIP 信令 SDP 地址错误),"
-                "并确认抓包点是否完整覆盖双向流量。"
+                "当前流只观察到一个方向的 RTP。先检查双向采集、解码范围和协商方向，"
+                "排除静音、保持及单向广播。若两端均应发送，按协商端口对照两端和中继的收发计数。"
             ),
         ))
     return findings

@@ -55,9 +55,9 @@ def craft(packets, tmp_path, name):
 
 
 # ---------------------------------------------------------------- 注册表
-def test_registry_has_26_rules():
+def test_registry_has_50_rules():
     ids = all_rule_ids()
-    assert len(ids) == 26, ids
+    assert len(ids) == 50, ids
     assert all(r[0] in "RSPU" for r in ids)
     assert "U16_MALFORMED" in ids and "U17_EXPERT_FALLBACK" in ids
 

@@ -2,6 +2,7 @@
 title: SMB 共享协商与认证失败
 rule_ids: [S24_SMB_SESSION_FAILURE]
 protocols: [SMB2, SMB3, TCP, Kerberos]
+aliases: [共享打不开, 共享文件夹打不开, 文件共享失败]
 symptoms: 网络共享打不开、提示拒绝访问或登录失败、共享名不存在
 severity: 中(疑似)
 ---

@@ -14,17 +14,22 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from typing import Any, Dict, Iterator, List, Optional
+
+from . import protocol_fields
 
 # ---------------------------------------------------------------- 字段表
 # 契约"必提字段"(ek 输出键为下划线形式,如 tcp_analysis_retransmission)
 # 在契约基础上补充了规则引擎需要的少量字段(tcp.flags.ack / arp.src.hw_mac / rtp.p_type 等)。
 EK_FIELDS: List[str] = [
+    *protocol_fields.FIELDS,
     "frame.number", "frame.time_epoch", "frame.len", "frame.cap_len",
     "ip.src", "ip.dst", "ipv6.src", "ipv6.dst",
     "tcp.srcport", "tcp.dstport", "udp.srcport", "udp.dstport",
@@ -90,6 +95,57 @@ def resolve_tshark(explicit: Optional[str] = None) -> str:
             return c
     found = shutil.which("tshark")
     return found or ""
+
+
+def decoder_version(executable: str) -> Optional[str]:
+    """Return only a recognized version token; bound time and retained output.
+
+    Never persist the banner (it may include local build/host details). Failure
+    is unknown metadata, not a reason to prevent packet import.
+    """
+    limit = 4096
+    output = []
+    try:
+        proc = subprocess.Popen(
+            [executable, '--version'], stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except (OSError, ValueError):
+        return None
+
+    def read_banner():
+        try:
+            with proc.stdout:
+                data = proc.stdout.read(limit + 1)
+            output.append(data)
+            if len(data) > limit and proc.poll() is None:
+                proc.kill()
+        except OSError:
+            pass
+
+    reader = threading.Thread(target=read_banner, name='decoder-version', daemon=True)
+    try:
+        reader.start()
+        proc.wait(timeout=3)
+        reader.join(timeout=1)
+        if proc.returncode != 0 or reader.is_alive() or not output or len(output[0]) > limit:
+            return None
+        banner = output[0].decode('utf-8', errors='strict')
+        match = re.match(r'\ATShark \(Wireshark\) ([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?:rc[0-9]{1,3})?)(?=\s|$)', banner)
+        return match.group(1) if match else None
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+        return None
+    finally:
+        try:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=1)
+        except (OSError, subprocess.TimeoutExpired):
+            pass  # Metadata cleanup failure must not prevent the actual import.
+        if reader.ident is not None:
+            reader.join(timeout=1)
+        else:
+            proc.stdout.close()
 
 
 def _popen(tshark: str, args: List[str], stderr_file=None) -> subprocess.Popen:
@@ -220,11 +276,21 @@ def parse_ek_layers(layers: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     # ---- analysis 标签(规则引擎与前端着色共用) ----
     tags: List[str] = []
+    if ts_raw is None or not math.isfinite(ts):
+        tags.append('capture_timestamp_unknown')
+        ts = 0.0
+    else:
+        try:
+            float(ts_raw)
+        except ValueError:
+            tags.append('capture_timestamp_unknown')
     cap_len, wire_len = first("frame_cap_len"), first("frame_len")
     if cap_len is not None and wire_len is not None:
         try:
-            if int(cap_len) < int(wire_len):
-                tags.append("capture_truncated")
+            if 0 <= int(cap_len) <= int(wire_len):
+                tags.append('capture_length_checked')
+                if int(cap_len) < int(wire_len):
+                    tags.append("capture_truncated")
         except ValueError:
             pass
     # 是否真实 TCP 帧:存在 tcp.stream / tcp.srcport / tcp.flags 任一字段即 TCP。
@@ -235,6 +301,8 @@ def parse_ek_layers(layers: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "tcp_flags_syn", "tcp_flags_ack", "tcp_flags_fin", "tcp_flags_reset"))
     if tcp_present:
         tags.append("tcp")
+    if layers.get("udp_stream") and not layers.get("tcp_stream"):
+        tags.append("udp")
     for key, tag in _RETRANS_TAGS.items():
         if layers.get(key):
             if "retransmission" not in tags:
@@ -344,6 +412,8 @@ def parse_ek_layers(layers: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         vals = mv if isinstance(mv, list) else [mv]
         if any(str(x).strip().lower() not in ("0", "false", "") for x in vals):
             tags.append("malformed")
+
+    protocol_fields.observations(layers, tags)
 
     # ---- expert ----
     expert: List[Dict[str, str]] = []
@@ -777,6 +847,8 @@ def list_interfaces(tshark: str) -> List[Dict[str, Any]]:
     """解析 `tshark -D`,返回 [{idx,name,desc,capture}]."""
     p = subprocess.run([tshark, "-D"], capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=60)
+    if p.returncode != 0:
+        raise RuntimeError(f"TShark 接口枚举失败（退出码 {p.returncode}），请检查程序、驱动与权限。")
     out: List[Dict[str, Any]] = []
     for line in (p.stdout or "").splitlines():
         m = re.match(r"^\s*(\d+)\.\s+(.+?)(?:\s+\((.*)\))?\s*$", line)
@@ -785,9 +857,6 @@ def list_interfaces(tshark: str) -> List[Dict[str, Any]]:
             desc = (m.group(3) or "").strip()
             out.append({"idx": int(m.group(1)), "name": name, "desc": desc,
                         "capture": name.lower() != "etwdump"})
-    if not out and p.stderr:
-        # Npcap 未装等情况:把错误带给前端
-        out = []
     return out
 
 

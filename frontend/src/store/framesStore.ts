@@ -23,6 +23,7 @@ interface FramesState {
   ensurePage: (page: number) => void;
   ensureRange: (start: number, end: number) => void;
   getFrame: (index: number) => FrameRow | undefined;
+  retryFailed: () => void;
 }
 
 let gen = 0;
@@ -59,6 +60,12 @@ export const useFrames = create<FramesState>()((set, get) => ({
       return;
     }
     get().open(cid, filter);
+  },
+
+  retryFailed: () => {
+    const pages = [...get().failed];
+    set({ failed: new Set(), error: null });
+    for (const page of pages) get().ensurePage(page);
   },
 
   ensurePage: (page) => {

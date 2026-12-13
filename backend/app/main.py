@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -19,8 +20,10 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import __version__
 from .api import api_router
 from .db import init_db
+from .imports import recover_interrupted
 from .live import MANAGER
 from .paths import BACKEND_DIR, ensure_dirs
 
@@ -32,6 +35,7 @@ log = logging.getLogger("pcapcheck")
 def _startup() -> None:
     ensure_dirs()
     init_db()
+    recover_interrupted()
     log.info("PcapCheck backend ready")
 
 
@@ -49,10 +53,11 @@ async def _lifespan(_app: FastAPI):
         _shutdown()
 
 
-app = FastAPI(title="报文检查 API", version="1.0.8", lifespan=_lifespan)
+app = FastAPI(title="报文检查 API", version=__version__, lifespan=_lifespan)
 
+_backend_port = int(os.environ.get("PCAPCHECK_BACKEND_PORT", "8123"))
 LOCAL_ORIGINS = [f"http://{host}:{port}" for host in ("localhost", "127.0.0.1")
-                 for port in (8123, 5173)]
+                 for port in {8123, 5173, _backend_port}]
 
 app.add_middleware(
     CORSMiddleware, allow_origins=LOCAL_ORIGINS, allow_credentials=False,
@@ -95,6 +100,11 @@ STATIC_DIR = _resolve_static_dir()
 
 
 app.include_router(api_router)
+
+
+@app.get("/api/health")
+def health():
+    return {"application": "PcapCheck", "version": app.version}
 
 
 @app.get("/")

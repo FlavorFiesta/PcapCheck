@@ -1,5 +1,5 @@
 // 过滤器条:预设按钮组 + 极简表达式输入(POST /api/filter/compile 预检)
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api/endpoints';
 import { FILTER_PRESETS } from '../api/presets';
 import { useFrames } from '../store/framesStore';
@@ -14,13 +14,17 @@ export default function FilterBar() {
   const [draft, setDraft] = useState(filter);
   const [compileHint, setCompileHint] = useState<string | null>(null);
   const [preErr, setPreErr] = useState<string | null>(null);
+  const request = useRef(0);
+  useEffect(() => () => { request.current++; }, []);
 
   // 外部(上下文菜单/预设)改变过滤器时同步输入框
   useEffect(() => {
+    request.current++;
     setDraft(filter);
   }, [filter]);
 
   const apply = async (expr: string) => {
+    const version = ++request.current;
     const e = expr.trim();
     if (!e) {
       setPreErr(null);
@@ -30,6 +34,7 @@ export default function FilterBar() {
     }
     try {
       const r = await api.compileFilter(e);
+      if (version !== request.current) return;
       if (r.error) {
         setPreErr(r.error);
         toastApiError(new Error(r.error), '过滤器预检失败');
@@ -39,6 +44,7 @@ export default function FilterBar() {
       setCompileHint(r.tshark_filter ?? '');
       applyFilter(e);
     } catch (err) {
+      if (version !== request.current) return;
       setPreErr(err instanceof Error ? err.message : String(err));
     }
   };
@@ -54,6 +60,7 @@ export default function FilterBar() {
             className={`preset${(activePreset?.key ?? 'all') === p.key ? ' active' : ''}`}
             title={p.expr ? `filter:${p.expr}` : '显示全部报文'}
             onClick={() => {
+              request.current++;
               setCompileHint(null);
               setPreErr(null);
               setDraft(p.expr);
@@ -68,10 +75,12 @@ export default function FilterBar() {
       <div className={`filter-input-wrap${preErr ? ' has-error' : ''}`}>
         <span className="filter-label">过滤</span>
         <input
+          aria-label="报文过滤表达式"
           className="mono"
           value={draft}
-          placeholder={'极简表达式:ip==1.2.3.4 / port==443 / proto==tcp / stream==5 / contains "xx",支持 && || !(回车应用)'}
-          onChange={(e) => setDraft(e.target.value)}
+          placeholder="如 port==443，回车应用"
+          title='支持 ip、port、proto、stream、contains 及逻辑运算符 && || !'
+          onChange={(e) => { request.current++; setDraft(e.target.value); }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') void apply(draft);
           }}

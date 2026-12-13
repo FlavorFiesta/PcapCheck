@@ -66,6 +66,7 @@ export default function LivePage() {
   const [autoScroll, setAutoScroll] = useState(true);
   const [busy, setBusy] = useState(false);
   const [snaplen, setSnaplen] = useState('');
+  const [frameLimit, setFrameLimit] = useState('100');
 
   const [, forceTick] = useReducer((x: number) => x + 1, 0);
   const bufRef = useRef<FrameRow[]>([]);
@@ -170,7 +171,14 @@ export default function LivePage() {
     setBusy(true);
     try {
       const sl = Number(snaplen);
-      await api.liveStart(selected, Number.isFinite(sl) && sl > 0 ? sl : undefined);
+      const limit = Number(frameLimit);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 1000000) {
+        throw new Error('抓包数量须为 1–1000000 的整数');
+      }
+      if (snaplen.trim() && (!Number.isInteger(sl) || sl < 1 || sl > 262144)) {
+        throw new Error('单包截断长度须为 1–262144 字节，留空保留完整报文');
+      }
+      await api.liveStart(selected, snaplen.trim() ? sl : undefined, limit);
       setRunning(true);
       toastSuccess('抓包已开始');
     } catch (e) {
@@ -250,10 +258,14 @@ export default function LivePage() {
             </option>
           ))}
         </select>
-        <label className="dim" title="可选,默认由后端决定">
-          snaplen:
+        <label className="dim" htmlFor="live-frame-limit">抓包数量:</label>
+        <input id="live-frame-limit" type="number" min="1" max="1000000" value={frameLimit}
+          onChange={(e) => setFrameLimit(e.target.value)} style={{ width: 85 }} disabled={running || busy} />
+        <label className="dim" htmlFor="live-snaplen" title="每帧最多保留的字节数；留空保留完整报文">
+          截断长度(字节):
         </label>
-        <input value={snaplen} onChange={(e) => setSnaplen(e.target.value)} style={{ width: 70 }} placeholder="默认" />
+        <input id="live-snaplen" type="number" min="1" max="262144" value={snaplen}
+          onChange={(e) => setSnaplen(e.target.value)} style={{ width: 85 }} placeholder="完整" disabled={running || busy} />
         <button className="btn primary" disabled={busy || running || !selected} onClick={() => void start()}>
           开始
         </button>

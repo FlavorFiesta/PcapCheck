@@ -59,6 +59,7 @@ class RuleContext:
     capture: Dict[str, Any]        # captures 行(dict)
     frames: List[Dict[str, Any]]   # 全部帧,按 no 升序;analysis/expert 已反序列化
     stats: Dict[str, Any] = field(default_factory=dict)  # 已解析的 -z 统计(io/conversations 等)
+    observations: Optional[dict] = field(default=None, init=False, repr=False)
     consumed: set = field(default_factory=set)  # 已被其它规则证据消费的帧号(U17 等兜底规则用)
 
 

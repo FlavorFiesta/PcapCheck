@@ -1,4 +1,6 @@
-# 首次上传 GitHub
+# 首次上传 GitHub（历史准备步骤）
+
+现有仓库为 [FlavorFiesta/PcapCheck](https://github.com/FlavorFiesta/PcapCheck)。后续版本沿用该仓库，按[发布说明](RELEASING.md)准备，以下仅保留首次建库流程。
 
 推荐仓库名：`PcapCheck`。
 

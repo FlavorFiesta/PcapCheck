@@ -1,12 +1,13 @@
 // 三窗格之首:报文列表(@tanstack/react-virtual 虚拟滚动 + 分页缓存)
 import { useEffect, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { classifyFrame } from '../lib/frameClass';
+import type { useFrameLayout } from './FrameLayout';
+import { classifyFrame, streamProtocol } from '../lib/frameClass';
 import { absTime, addrPort, relTime } from '../lib/format';
 import { useFrames } from '../store/framesStore';
 import type { FrameRow } from '../api/types';
 
-const ROW_H = 24;
+
 
 interface CtxMenu {
   x: number;
@@ -15,6 +16,7 @@ interface CtxMenu {
 }
 
 interface Props {
+  layout: ReturnType<typeof useFrameLayout>;
   firstTs?: number;
   selectedNo: number | null;
   highlightNo: number | null;
@@ -26,6 +28,7 @@ interface Props {
 }
 
 export default function FrameList({
+  layout,
   firstTs,
   selectedNo,
   highlightNo,
@@ -39,15 +42,17 @@ export default function FrameList({
   const total = useFrames((s) => s.total);
   const version = useFrames((s) => s.version);
   const error = useFrames((s) => s.error);
+  const filter = useFrames((s) => s.filter);
   const [menu, setMenu] = useState<CtxMenu | null>(null);
 
   const virtualizer = useVirtualizer({
     count: total,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => ROW_H,
+    estimateSize: () => layout.rowHeight,
     overscan: 12,
   });
 
+  useEffect(() => virtualizer.measure(), [layout.rowHeight, virtualizer]);
   const items = virtualizer.getVirtualItems();
 
   // 分页预取:可见范围外多取一些,滚动接近底部时自动拉后续页
@@ -60,7 +65,7 @@ export default function FrameList({
 
   // 跳转到指定帧(证据帧回跳):等包含该帧的页加载完成后滚动定位
   useEffect(() => {
-    if (jumpTarget == null) return;
+    if (jumpTarget == null || filter) return;
     const idx = jumpTarget - 1;
     if (idx < 0) {
       onJumpDone();
@@ -77,60 +82,58 @@ export default function FrameList({
     } else if (total > 0) {
       useFrames.getState().ensureRange(Math.max(0, idx - 100), idx + 100);
     }
-  }, [jumpTarget, total, version, virtualizer, onJumpDone]);
+  }, [jumpTarget, total, version, filter, virtualizer, onJumpDone]);
 
   const paddingTop = items.length > 0 ? items[0].start : 0;
   const last = items.length > 0 ? items[items.length - 1] : null;
   const paddingBottom = last ? virtualizer.getTotalSize() - (last.start + last.size) : 0;
 
   return (
-    <div className="frame-list" onClick={() => setMenu(null)}>
-      <div className="frame-grid frame-header">
-        <span>#</span>
-        <span>时间</span>
-        <span>源地址</span>
-        <span>目的地址</span>
-        <span>协议</span>
-        <span>长度</span>
-        <span>Info</span>
-      </div>
+    <div className={layout.rowHeight === 32 ? 'frame-list roomy' : 'frame-list'} onClick={() => setMenu(null)}>
+      {error && <div className="load-recovery" role="alert">
+        <span className="err-text">报文加载失败：{error}</span>
+        <button className="btn small" onClick={() => useFrames.getState().retryFailed()}>重试报文加载</button>
+      </div>}
       <div className="frame-scroll" ref={scrollRef}>
-        {total === 0 ? (
-          <div className="list-empty">
-            {error ? `加载失败:${error}(重新选择捕获或切换过滤器可重试)` : '暂无报文(导入捕获文件,或调整过滤器)'}
-          </div>
-        ) : (
-          <div style={{ height: virtualizer.getTotalSize(), position: 'relative', minWidth: 1080 }}>
-            <div style={{ height: paddingTop }} />
-            {items.map((it) => {
-              const f = useFrames.getState().getFrame(it.index);
-              if (!f) {
+        <div style={layout.grid}>
+          {layout.header}
+          {total === 0 ? (
+            <div className="list-empty">
+              {error ? '重试会保留当前过滤条件。' : '暂无报文(导入捕获文件,或调整过滤器)'}
+            </div>
+          ) : (
+            <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
+              <div style={{ height: paddingTop }} />
+              {items.map((it) => {
+                const f = useFrames.getState().getFrame(it.index);
+                if (!f) {
+                  return (
+                    <div key={it.key} className="frame-row frame-grid row-loading" style={{ height: it.size }}>
+                      <span className="dim mono">{it.index + 1}</span>
+                      <span className="dim">加载中…</span>
+                    </div>
+                  );
+                }
                 return (
-                  <div key={it.key} className="frame-row frame-grid row-loading" style={{ height: it.size }}>
-                    <span className="dim mono">{it.index + 1}</span>
-                    <span className="dim">加载中…</span>
-                  </div>
+                  <RowView
+                    key={it.key}
+                    f={f}
+                    hidden={layout.hidden}
+                    height={it.size}
+                    firstTs={firstTs}
+                    selected={f.no === selectedNo}
+                    highlighted={f.no === highlightNo}
+                    onSelect={onSelect}
+                    onFollow={onFollow}
+                    onMenu={setMenu}
+                  />
                 );
-              }
-              return (
-                <RowView
-                  key={it.key}
-                  f={f}
-                  height={it.size}
-                  firstTs={firstTs}
-                  selected={f.no === selectedNo}
-                  highlighted={f.no === highlightNo}
-                  onSelect={onSelect}
-                  onFollow={onFollow}
-                  onMenu={setMenu}
-                />
-              );
-            })}
-            <div style={{ height: paddingBottom }} />
-          </div>
-        )}
+              })}
+              <div style={{ height: paddingBottom }} />
+            </div>
+          )}
+        </div>
       </div>
-
       {menu && (
         <ContextMenu
           menu={menu}
@@ -151,6 +154,7 @@ export default function FrameList({
 
 function RowView({
   f,
+  hidden,
   height,
   firstTs,
   selected,
@@ -160,6 +164,7 @@ function RowView({
   onMenu,
 }: {
   f: FrameRow;
+  hidden: number[];
   height: number;
   firstTs?: number;
   selected: boolean;
@@ -175,11 +180,22 @@ function RowView({
   return (
     <div
       className={cls}
+      role="button"
+      tabIndex={0}
+      aria-label={`选择帧 ${f.no}，${f.proto}，${f.src} 到 ${f.dst}`}
+      aria-pressed={selected}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onSelect(f);
+        }
+      }}
       style={{ height }}
       title={`${absTime(f.ts)} · ${f.info}`}
       onClick={() => onSelect(f)}
       onDoubleClick={() => {
-        if (f.stream != null) onFollow(f.stream, 'tcp');
+        const protocol = streamProtocol(f);
+        if (f.stream != null && protocol) onFollow(f.stream, protocol);
       }}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -187,17 +203,17 @@ function RowView({
       }}
     >
       <span className="mono num">{f.no}</span>
-      <span className="mono num dim" title={absTime(f.ts)}>
+      {!hidden.includes(1) && <span className="mono num dim" title={absTime(f.ts)}>
         {relTime(f.ts, firstTs)}
-      </span>
-      <span className="mono addr">{addrPort(f.src, f.sport)}</span>
-      <span className="mono addr">{addrPort(f.dst, f.dport)}</span>
-      <span>{f.proto}</span>
-      <span className="num">{f.length}</span>
-      <span className="info" title={f.info}>
+      </span>}
+      {!hidden.includes(2) && <span className="mono addr">{addrPort(f.src, f.sport)}</span>}
+      {!hidden.includes(3) && <span className="mono addr">{addrPort(f.dst, f.dport)}</span>}
+      {!hidden.includes(4) && <span>{f.proto}</span>}
+      {!hidden.includes(5) && <span className="num">{f.length}</span>}
+      {!hidden.includes(6) && <span className="info" title={f.info}>
         {f.info}
         {c.label ? <span className={`tag tag-${c.cls}`}>{c.label}</span> : null}
-      </span>
+      </span>}
     </div>
   );
 }
@@ -225,14 +241,13 @@ function ContextMenu({
 
   const f = menu.frame;
   const hasStream = f.stream != null;
+  const protocol = streamProtocol(f);
   return (
     <div className="ctx-menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
-      <button disabled={!hasStream} onClick={() => onFollow(f.stream as number, 'tcp')}>
-        追踪 TCP 流{hasStream ? `(stream ${f.stream})` : ''}
-      </button>
-      <button disabled={!hasStream} onClick={() => onFollow(f.stream as number, 'udp')}>
-        追踪 UDP 流
-      </button>
+      {(['tcp','udp'] as const).map(proto => (!protocol || protocol === proto) &&
+        <button key={proto} disabled={!hasStream} onClick={() => onFollow(f.stream!, proto)}>
+          追踪 {proto.toUpperCase()} 流{hasStream ? ' #' + f.stream : ''}
+        </button>)}
       <div className="ctx-sep" />
       <button
         onClick={() => {

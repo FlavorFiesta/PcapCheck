@@ -28,10 +28,9 @@ def test_llm_test_rejects_incomplete_configuration():
 
 def test_benign_dns_brief_is_customer_facing_and_rule_grounded():
     brief = _brief_text({"capture_name": "syn-benign-dns.pcap", "findings": []})
-    assert brief == (
-        "这是一份良性（健康）DNS 流量基线样本，未命中报文检查规则引擎的任何确诊 / 疑似 / 潜在规则，"
-        "属于合成测试负样本，预期输出“无故障”。"
-    )
+    assert brief == _brief_text({"capture_name": "untrusted.pcap", "findings": []})
+    assert '不等于网络健康' in brief
+    assert '合成测试负样本' not in brief
 
 
 def test_ai_direct_brief_is_explicitly_marked():

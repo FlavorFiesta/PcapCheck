@@ -2,6 +2,7 @@
 title: DHCP NAK / DECLINE:地址获取失败
 rule_ids: [R06_DHCP_FAILURE]
 protocols: [DHCP]
+aliases: [拿不到IP, 无法获取IP, 获取IP失败, 获取不到地址]
 symptoms: 终端拿不到地址、提示「无法获取 IP」、拿到 169.254.x.x、重连后地址失效
 severity: 高(确诊)
 ---
@@ -19,16 +20,16 @@ DHCP 四步(DISCOVER→OFFER→REQUEST→ACK)中两类失败信号:NAK(消息类
 ## 报文证据特征
 
 - 过滤器 `dhcp.option.dhcp==6`(NAK)或 `dhcp.option.dhcp==4`(DECLINE)。
-- NAK 帧的 `ip.src` 即拒绝服务器,应与 `dhcp.option.dhcp_server_id`(Option 54)一致。
-- 客户端侧以 `udp.dstport==68` 的广播收包;反复 DISCOVER(`dhcp.option.dhcp==1`)说明未获地址,最终自配 169.254/16。
+- 结合 `dhcp.option.dhcp_server_id`、中继配置和服务器日志核对 NAK 来源。经过中继时不能只看 `ip.src`。
+- 连续 DISCOVER 后检查是否看到 OFFER 和 REQUEST。仅凭请求重试无法判断终端最终使用的地址。
 
 ## 排查步骤
 
-1. 还原完整四步过程:`tshark -r <文件>.pcap -Y "dhcp" -T fields -e frame.number -e frame.time_relative -e ip.src -e ip.dst -e dhcp.option.dhcp -e dhcp.option.requested_ip -e dhcp.option.dhcp_server_id`
+1. 还原完整四步过程:`tshark -r <文件>.pcap -Y "dhcp" -T fields -e frame.number -e frame.time_relative -e ip.src -e ip.dst -e dhcp.option.dhcp -e dhcp.option.requested_ip_address -e dhcp.option.dhcp_server_id`
 2. 确认网段内 DHCP 服务器:`tshark -r <文件>.pcap -Y "dhcp.option.dhcp==2 || dhcp.option.dhcp==5" -T fields -e dhcp.option.dhcp_server_id`；多个 server_id 可能来自合法冗余服务器，需与授权清单、作用域及中继配置比对后才能判断是否私接。
 
-参考：[RFC 2131 DHCP](https://www.rfc-editor.org/info/rfc2131/)。
-3. 现场复测:`tshark -i <网卡> -f "udp port 67 or udp port 68"` 后执行 `ipconfig /release && ipconfig /renew`。
+3. 优先查看已有报文和租约日志。释放租约会中断连接，远程会话中不要直接执行。需要复测时在现场安排维护窗口并准备备用连接。
+参考 [RFC 2131 DHCP](https://www.rfc-editor.org/rfc/rfc2131.html)。
 
 ## 处置建议
 

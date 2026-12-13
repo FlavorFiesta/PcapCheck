@@ -48,7 +48,6 @@ def check(ctx: RuleContext):
             "overall_ratio": fmt_ratio(len(retrans), len(tcp)),
         },
         suggestion=(
-            "窗口内重传占比超过 5%,链路质量存在劣化趋势:持续观测该方向流量,"
-            "排查无线信号、链路拥塞与中间设备丢包,避免发展为重传风暴。"
+            "连续 10 个 TCP 帧中出现 1 个重传即可触发，可能与 R01 同时命中。对照全程占比、时间分布和不同会话，核实是否存在持续异常。"
         ),
     )

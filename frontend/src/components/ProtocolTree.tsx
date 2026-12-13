@@ -142,6 +142,7 @@ export default function ProtocolTree({ captureId, frameNo }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [tree, setTree] = useState<PNode[] | null>(null);
   const [isNewShape, setIsNewShape] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (frameNo == null) {
@@ -156,6 +157,7 @@ export default function ProtocolTree({ captureId, frameNo }: Props) {
     api
       .frameDetail(captureId, frameNo, ctrl.signal)
       .then((d) => {
+        if (ctrl.signal.aborted) return;
         if (isTreeEnvelope(d)) {
           // 新形状:{"no":N,"tree":[...]}
           const rec = asRecord(d)!;
@@ -169,12 +171,13 @@ export default function ProtocolTree({ captureId, frameNo }: Props) {
         setLoading(false);
       })
       .catch((e: unknown) => {
+        if (ctrl.signal.aborted) return;
         if ((e as Error)?.name === 'AbortError') return;
         setError(e instanceof Error ? e.message : String(e));
         setLoading(false);
       });
     return () => ctrl.abort();
-  }, [captureId, frameNo]);
+  }, [captureId, frameNo, attempt]);
 
   return (
     <div className="pane ptree-pane">
@@ -187,8 +190,9 @@ export default function ProtocolTree({ captureId, frameNo }: Props) {
             加载中…
           </div>
         ) : error ? (
-          <div className="err-text" style={{ padding: 8 }}>
-            加载失败:{error}
+          <div style={{ padding: 8 }} role="alert">
+            <p className="err-text">字段树加载失败：{error}</p>
+            <button className="btn small" onClick={() => setAttempt(n => n + 1)}>重试字段树</button>
           </div>
         ) : tree && tree.length > 0 ? (
           tree.map((n, i) => <TreeNode key={i} node={n} depth={0} />)

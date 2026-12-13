@@ -60,6 +60,7 @@ def test_stale_report_response_is_ignored_after_capture_switch(monkeypatch):
         after=lambda _delay, callback: callbacks.append(callback),
         report_combo=combo,
         report_records=[{"id": "report-a", "capture_id": "capture-a"}],
+        _render_empty_report=Mock(), report_progress=Mock(), _set_stage=Mock(),
         capture={"id": "capture-a"},
         render_report=lambda capture, report: rendered.append((capture, report)),
     )
@@ -98,6 +99,7 @@ def test_rule_analysis_uses_long_running_request_timeout(monkeypatch):
         _set_busy=lambda _busy: None,
         _render_empty_report=lambda *_args: None,
         root_status=lambda *_args: None,
+        _set_status=lambda *_args: None,
         after=lambda _delay, callback, *args: callback(*args),
         render_report=lambda *_args: None,
         _load_reports=lambda *_args: None,
@@ -125,6 +127,7 @@ def test_rule_report_refreshes_when_ai_narrative_arrives(monkeypatch):
     rendered = []
     owner = SimpleNamespace(
         capture={"id": "capture-a"},
+        report={"id": "report-a", "capture_id": "capture-a"},
         after=lambda _delay, callback, *args: callback(*args),
         render_report=lambda capture, report: rendered.append((capture, report)),
     )

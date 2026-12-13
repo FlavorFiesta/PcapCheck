@@ -1,7 +1,7 @@
 #define MyAppName "报文检查"
-#define MyAppVersion "1.0.8"
+#define MyAppVersion "1.2.1"
 #define MyAppPublisher "PcapCheck"
-#define PortableDir AddBackslash(SourcePath) + "output\PcapCheck_Portable_1.0.8"
+#define PortableDir AddBackslash(SourcePath) + "output\PcapCheck_Portable_" + MyAppVersion
 
 [Languages]
 Name: "chinesesimp"; MessagesFile: "languages\ChineseSimplified.isl"
@@ -18,7 +18,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=output
-OutputBaseFilename=PcapCheck_Setup_1.0.8
+OutputBaseFilename=PcapCheck_Setup_{#MyAppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

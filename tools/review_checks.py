@@ -38,8 +38,8 @@ class ReviewChecks(unittest.TestCase):
         def query(sql, params):
             requested_limits.append(params[-2])
             return []
-        with patch.object(captures, '_get_capture', return_value={'path': 'fake.pcap'}), \
-             patch.object(captures, '_tshark_or_503', return_value='fake-tshark'), \
+        with patch.object(captures, '_get_capture', return_value={'id': 'fake', 'status': 'ready', 'path': __file__}), \
+             patch.object(captures, '_tshark_or_503', return_value=sys.executable), \
              patch.object(captures, 'compile_expr', return_value='tcp'), \
              patch.object(tshark_service, 'validate_display_filter', return_value=(True, '')), \
              patch.object(tshark_service, 'filtered_frame_numbers', return_value=list(range(1, 301))), \

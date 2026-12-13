@@ -1,11 +1,12 @@
 // 诊断报告页:选择捕获 -> 规则诊断或 AI 直达分析 -> 首页方式标识 + 三档分组/AI 文本 + 导出
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { api } from '../api/endpoints';
 import type { Finding, Report } from '../api/types';
 import { fullTime } from '../lib/format';
 import { useApp } from '../store/appStore';
 import { toastApiError, toastSuccess } from '../components/toast';
+import QualityOverview from '../components/QualityOverview';
 
 const TIER_META: Record<string, { label: string; cls: string; order: number }> = {
   confirmed: { label: '确诊故障', cls: 'tier-confirmed', order: 0 },
@@ -30,12 +31,8 @@ function buildBrief(report: Report, findings: Finding[]): string {
   if (report.analysis_mode === 'ai_direct' || report.engine === 'ai-direct') {
     return '本报告由 AI 直达分析生成：已跳过本地规则引擎和知识库关联，结论请结合原始报文进一步核验。';
   }
-  const captureName = (report.capture_name ?? '').toLowerCase();
-  if (findings.length === 0 && captureName.includes('benign') && captureName.includes('dns')) {
-    return '这是一份良性（健康）DNS 流量基线样本，未命中报文检查规则引擎的任何确诊 / 疑似 / 潜在规则，属于合成测试负样本，预期输出“无故障”。';
-  }
   if (findings.length === 0) {
-    return '本次抓包未命中报文检查规则引擎的确诊 / 疑似 / 潜在规则，当前未发现规则定义范围内的异常。';
+    return '本次抓包未命中报文检查规则引擎的确诊 / 疑似 / 潜在规则；未命中规则不等于网络健康，请结合抓包质量和分析范围核验。';
   }
   const counts = [
     ['confirmed', '确诊故障'],
@@ -51,26 +48,20 @@ function buildBrief(report: Report, findings: Finding[]): string {
   return `本次抓包共发现${parts.join('、')}，请结合证据帧和关联知识库进一步确认。`;
 }
 
-function FindingCard({ f, captureId }: { f: Finding; captureId: string }) {
+function FindingCard({ f, captureId, reportId }: { f: Finding; captureId: string; reportId: string }) {
   const nav = useNavigate();
   const meta = TIER_META[f.tier] ?? { label: f.tier, cls: 'tier-potential', order: 9 };
-  const stats = f.stats ?? {};
-  const statEntries = Object.entries(stats);
+  const display = f.display_stats ?? [];
+  const known = new Set(display.map((stat) => stat.key));
+  const statEntries = [...display, ...Object.entries(f.stats ?? {})
+    .filter(([key]) => !known.has(key))
+    .map(([key, value]) => ({ key, label: key, value: value == null ? '未记录' :
+      typeof value === 'object' ? JSON.stringify(value) : String(value) }))];
   return (
     <div className={`finding-card ${meta.cls}`}>
       <div className="finding-head">
-        <span className="rule-chip mono">{f.rule_id}</span>
         <span className="finding-title">{f.title}</span>
       </div>
-      {statEntries.length > 0 && (
-        <div className="finding-stats">
-          {statEntries.map(([k, v]) => (
-            <span key={k} className="stat-chip">
-              {k}: <b className="mono">{typeof v === 'object' ? JSON.stringify(v) : String(v)}</b>
-            </span>
-          ))}
-        </div>
-      )}
       {(f.evidence_frames?.length ?? 0) > 0 && (
         <div className="finding-evidence">
           <span className="dim">证据帧:</span>
@@ -79,7 +70,7 @@ function FindingCard({ f, captureId }: { f: Finding; captureId: string }) {
               key={no}
               className="frame-chip mono"
               title={`跳转到浏览页帧 ${no}`}
-              onClick={() => nav(`/browse?capture=${captureId}&frame=${no}`)}
+              onClick={() => nav(`/browse?capture=${encodeURIComponent(captureId)}&frame=${no}`, {state:{reportId}})}
             >
               {no}
             </button>
@@ -93,33 +84,51 @@ function FindingCard({ f, captureId }: { f: Finding; captureId: string }) {
           {f.suggestion}
         </div>
       )}
-      {(f.kb_ids?.length ?? 0) > 0 && (
-        <div className="finding-kb">
-          <span className="dim">知识库:</span>
-          {f.kb_ids!.map((k) => (
-            <button key={k} className="kb-chip" onClick={() => nav(`/kb?article_id=${encodeURIComponent(k)}`)}>
-              {k}
-            </button>
+      <details className="report-details finding-details">
+        <summary>统计与技术详情</summary>
+        <div className="dim">规则编号：<code>{f.rule_id || '未记录'}</code></div>
+        <dl className="finding-stat-list">
+          {statEntries.map(({ key, label, value }) => (
+            <div key={key}>
+              <dt>{label}{label !== key && <code className="stat-key">{key}</code>}</dt>
+              <dd>{value ?? '未记录'}</dd>
+            </div>
           ))}
-        </div>
+        </dl>
+        {statEntries.length === 0 && <p className="dim">统计未记录</p>}
+      </details>
+      {(f.kb_ids?.length ?? 0) > 0 && (
+        <details className="report-details knowledge-details">
+          <summary>知识库（{f.kb_ids!.length} 篇）</summary>
+          <div className="finding-kb">
+            {f.kb_ids!.map((k) => (
+              <button key={k} className="kb-chip" onClick={() => nav(`/kb?article_id=${encodeURIComponent(k)}`)}>
+                {f.kb_titles?.[k] ?? k}
+              </button>
+            ))}
+          </div>
+        </details>
       )}
     </div>
   );
 }
 
 export default function ReportPage() {
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
+  const syncCurrent = (id: string) => {
+    const app = useApp.getState();
+    if (app.currentId !== (id || null)) app.setCurrent(id || null);
+  };
   const captures = useApp((s) => s.captures);
-  const loadCaptures = useApp((s) => s.loadCaptures);
   const reportParam = params.get('report');
   const captureParam = params.get('capture');
   const autoStart = params.get('autostart') === '1';
 
-  const readyCaptures = useMemo(() => captures.filter((c) => c.status === 'ready'), [captures]);
   const [captureId, setCaptureId] = useState(captureParam ?? '');
   const [report, setReport] = useState<Report | null>(null);
   const [existing, setExisting] = useState<Report[]>([]);
   const [busy, setBusy] = useState(false);
+  const [reportError, setReportError] = useState(false);
   const [progress, setProgress] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const [llmReady, setLlmReady] = useState(false);
@@ -127,56 +136,95 @@ export default function ReportPage() {
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const timerRef = useRef<number | null>(null);
   const autoStartedRef = useRef(false);
+  const requestVersion = useRef(0);
+  const listVersion = useRef(0);
+  const selectedCapture = useRef(captureId);
+
+  const resetPending = useCallback(() => {
+    requestVersion.current += 1;
+    setReportError(false);
+    if (timerRef.current) window.clearInterval(timerRef.current);
+    timerRef.current = null;
+    setBusy(false);
+    setAiBusy(false);
+    setProgress(0);
+    setReport(null);
+  }, []);
+
+  const selectCapture = useCallback((id: string) => {
+    resetPending();
+    selectedCapture.current = id;
+    setCaptureId(id);
+    syncCurrent(id);
+    setExisting([]);
+    autoStartedRef.current = false;
+  }, [resetPending]);
 
   const loadReports = useCallback(async (cid: string) => {
+    const version = ++listVersion.current;
     try {
       const list = await api.listReports(cid);
-      setExisting(list);
+      if (version === listVersion.current && cid === selectedCapture.current) setExisting(list);
       return list;
     } catch {
-      setExisting([]);
+      if (version === listVersion.current && cid === selectedCapture.current) setExisting([]);
       return [];
     }
   }, []);
 
   const viewReport = useCallback(async (id: string) => {
+    resetPending();
+    const version = requestVersion.current;
     try {
       const r = await api.getReport(id);
+      if (version !== requestVersion.current) return;
       setReport(r);
+      selectedCapture.current = r.capture_id;
       setCaptureId(r.capture_id);
+      syncCurrent(r.capture_id);
     } catch (e) {
-      toastApiError(e, '报告加载失败');
+      if (version === requestVersion.current) {
+        setReportError(true);
+        toastApiError(e, '报告加载失败');
+      }
     }
-  }, []);
+  }, [resetPending]);
 
   useEffect(() => {
-    void loadCaptures();
     void api
       .getSettings()
       .then((s) => setLlmReady(Boolean(s.llm?.enabled && s.llm.base_url && s.llm.model)))
       .catch(() => setLlmReady(false))
       .finally(() => setSettingsLoaded(true));
-  }, [loadCaptures]);
+  }, []);
 
   useEffect(() => {
-    if (reportParam) void viewReport(reportParam);
-    else if (captureId) void loadReports(captureId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reportParam]);
+    if (reportParam) {
+      listVersion.current++;
+      selectedCapture.current = '';
+      setCaptureId('');
+      setExisting([]);
+      void viewReport(reportParam);
+    }
+    else selectCapture(captureParam ?? '');
+  }, [reportParam, captureParam, viewReport, selectCapture]);
 
   useEffect(() => {
-    if (captureId) void loadReports(captureId);
-  }, [captureId, loadReports]);
+    if (captureId && (report ? report.capture_id === captureId : !reportParam)) void loadReports(captureId);
+  }, [captureId, loadReports, reportParam, report?.id]);
 
   useEffect(
     () => () => {
+      requestVersion.current += 1;
+      listVersion.current += 1;
       if (timerRef.current) window.clearInterval(timerRef.current);
     },
     [],
   );
 
   const runAnalyze = useCallback(async () => {
-    if (!captureId || busy) return;
+    if (!captureId || busy || aiBusy) return;
+    const version = ++requestVersion.current;
     setBusy(true);
     setProgress(4);
     setElapsed(0);
@@ -190,31 +238,37 @@ export default function ReportPage() {
     try {
       const r = await api.analyze(captureId);
       let rep = await api.getReport(r.report_id);
+      if (version !== requestVersion.current) return;
       setReport(rep);
       // 规则报告先返回;LLM 只负责异步叙述,短轮询让客户无需手动刷新页面。
-      if (llmReady) {
+      if (llmReady && normFindings(rep.findings).length > 0) {
         for (let i = 0; i < 15 && !rep.narrative; i += 1) {
           await new Promise((resolve) => window.setTimeout(resolve, 800));
+          if (version !== requestVersion.current) return;
           rep = await api.getReport(r.report_id);
+          if (version !== requestVersion.current) return;
           setReport(rep);
         }
       }
       setProgress(100);
       toastSuccess('诊断完成');
-      void loadReports(captureId);
     } catch (e) {
-      toastApiError(e, '分析失败');
-    } finally {
-      if (timerRef.current) {
-        window.clearInterval(timerRef.current);
-        timerRef.current = null;
+      if (version === requestVersion.current) {
+        setReportError(true);
+        toastApiError(e, '分析失败');
       }
-      setBusy(false);
+    } finally {
+      if (version === requestVersion.current) {
+        if (timerRef.current) window.clearInterval(timerRef.current);
+        timerRef.current = null;
+        setBusy(false);
+      }
     }
-  }, [busy, captureId, llmReady, loadReports]);
+  }, [busy, aiBusy, captureId, llmReady]);
 
   const runAiDirect = useCallback(async () => {
-    if (!captureId || busy) return;
+    if (!captureId || busy || aiBusy) return;
+    const version = ++requestVersion.current;
     setBusy(true);
     setProgress(8);
     setElapsed(0);
@@ -228,43 +282,52 @@ export default function ReportPage() {
     try {
       const r = await api.analyze(captureId, 'ai_direct');
       const rep = await api.getReport(r.report_id);
+      if (version !== requestVersion.current) return;
       setReport(rep);
       setProgress(100);
       toastSuccess('AI 直达分析完成');
-      void loadReports(captureId);
     } catch (e) {
-      toastApiError(e, 'AI 直达分析失败');
-    } finally {
-      if (timerRef.current) {
-        window.clearInterval(timerRef.current);
-        timerRef.current = null;
+      if (version === requestVersion.current) {
+        setReportError(true);
+        toastApiError(e, 'AI 直达分析失败');
       }
-      setBusy(false);
+    } finally {
+      if (version === requestVersion.current) {
+        if (timerRef.current) window.clearInterval(timerRef.current);
+        timerRef.current = null;
+        setBusy(false);
+      }
     }
-  }, [busy, captureId, loadReports]);
+  }, [busy, aiBusy, captureId]);
 
   const runAiAnalysis = async () => {
-    if (!report || aiBusy) return;
+    if (!report || busy || aiBusy) return;
+    const version = ++requestVersion.current;
     setAiBusy(true);
     try {
       const updated = await api.reportAi(report.id);
+      if (version !== requestVersion.current) return;
       setReport(updated);
       toastSuccess('AI 分析完成');
     } catch (e) {
-      toastApiError(e, 'AI 分析失败');
+      if (version === requestVersion.current) toastApiError(e, 'AI 分析失败');
     } finally {
-      setAiBusy(false);
+      if (version === requestVersion.current) setAiBusy(false);
     }
   };
 
   useEffect(() => {
-    if (!autoStart || !captureId || !settingsLoaded || autoStartedRef.current || busy || report) return;
+    // URL changes render once with the previous capture state before the sync effect settles.
+    if (!autoStart || !captureParam || captureId !== captureParam || reportParam ||
+        !settingsLoaded || autoStartedRef.current || busy || aiBusy || report) return;
     const ready = captures.some((c) => c.id === captureId && c.status === 'ready');
     if (!ready) return;
     autoStartedRef.current = true;
     void runAnalyze();
-  }, [autoStart, busy, captureId, captures, report, runAnalyze, settingsLoaded]);
+  }, [autoStart, captureParam, reportParam, busy, aiBusy, captureId, captures, report, runAnalyze, settingsLoaded]);
 
+  const canAnalyze = captures.some(c => c.id === captureId && c.status === 'ready')
+    && (!reportParam || report?.capture_id === captureId);
   const stage = progress < 30 ? '提交分析请求…' : progress < 60 ? '规则诊断与可选 AI 辅助分析中…' : progress < 95 ? '关联知识库、整理处置建议…' : '生成报告…';
   const findings = report ? normFindings(report.findings) : [];
   const aiDirect = report?.analysis_mode === 'ai_direct' || report?.engine === 'ai-direct';
@@ -276,33 +339,18 @@ export default function ReportPage() {
   return (
     <div className="page report-page">
       <div className="report-toolbar">
-        <select
-          value={captureId}
-          onChange={(e) => {
-            setCaptureId(e.target.value);
-            setReport(null);
-          }}
-        >
-          <option value="">选择捕获文件…</option>
-          {readyCaptures.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}({c.frame_count} 帧)
-            </option>
-          ))}
-        </select>
-        <button className="btn primary" disabled={!captureId || busy} onClick={() => void runAnalyze()}>
-          {busy ? '分析中…' : '开始诊断'}
+        <button className="btn primary" disabled={!canAnalyze || busy || aiBusy} onClick={() => void runAnalyze()}>
+          {busy ? '分析中…' : '运行本地诊断'}
         </button>
-        <button className="btn primary" disabled={!captureId || busy || !llmReady} onClick={() => void runAiDirect()}>
-          {busy ? '分析中…' : 'AI直达分析'}
+        <button className="btn" disabled={!canAnalyze || busy || aiBusy || !llmReady} onClick={() => void runAiDirect()}>
+          {busy ? '分析中…' : 'AI 直达分析'}
         </button>
         {existing.length > 0 && (
-          <select value={report?.id ?? ''} onChange={(e) => e.target.value && void viewReport(e.target.value)}>
+          <select value={report?.id ?? ''} aria-label="历史报告" onChange={(e) => e.target.value && setParams({report:e.target.value})}>
             <option value="">已有报告({existing.length})</option>
             {existing.map((r) => (
               <option key={r.id} value={r.id}>
                 {fullTime(r.created_at)}
-                {r.masked ? ' · 已脱敏' : ''}
               </option>
             ))}
           </select>
@@ -319,10 +367,22 @@ export default function ReportPage() {
         )}
       </div>
 
+      <div className="analysis-privacy">
+        {llmReady ? 'AI 已启用。规则命中后会发送诊断摘要，直达分析会发送抓包摘要并跳过本地规则。'
+          : '本地规则可离线使用。启用 AI 后才会发送摘要。'} <Link to="/settings">检查 AI 设置</Link>
+      </div>
       {!report && !busy && (
-        <div className="dim" style={{ padding: '30px 0' }}>
-          选择一个捕获文件后，可点击「开始诊断」运行本地规则，也可点击「AI直达分析」跳过本地规则和知识库直接请求 AI;或在「历史」页查看已有报告。
-        </div>
+        <section className="report-start">
+          <h2>{reportParam ? (reportError ? '报告加载失败' : '读取历史报告') : captureId ? '准备诊断' : '选择一份抓包开始诊断'}</h2>
+          {reportParam && reportError && <button className="btn" onClick={() => void viewReport(reportParam)}>重试加载报告</button>}
+          {!reportParam && <>
+            <p>{captureId ? '运行本地规则，查看问题、处置建议和对应的证据帧。' : '从顶部选择已导入的抓包，或点击「导入文件」。'}</p>
+            {existing[0] && <button className="btn" onClick={() => setParams({report:existing[0].id})}>
+              查看最近报告 · {fullTime(existing[0].created_at)}
+            </button>}
+            <Link to="/history">全部历史报告</Link>
+          </>}
+        </section>
       )}
 
       {report && (
@@ -330,12 +390,11 @@ export default function ReportPage() {
           <div className="report-main">
             <div className="report-head">
               <h2>诊断报告</h2>
-              <span className="dim mono">#{report.id}</span>
-              {report.masked ? <span className="status-chip status-importing">已脱敏</span> : null}
               <span className={`status-chip ${aiDirect ? 'status-ready' : 'status-importing'}`}>
-                {aiDirect ? 'AI直达分析' : '本地规则引擎'}
+                {aiDirect ? 'AI 直达分析' : '本地规则引擎'}
               </span>
               <div className="spacer" />
+              <span className="raw-warning">原文未脱敏，分享前请检查</span>
               <a className="btn" href={api.reportExportUrl(report.id, 'md')} download>
                 导出 Markdown
               </a>
@@ -353,8 +412,19 @@ export default function ReportPage() {
             <div className="report-summary report-brief">
               <div className="report-brief-title">简报</div>
               <div>{brief}</div>
-              <div className="report-brief-hint">更多详情请导出报告查看。</div>
+              {findings.some(f => f.evidence_frames?.length) &&
+                <div className="report-brief-hint">点击证据帧可查看原始报文。</div>}
+              {report.quality_overview?.notices.filter(n => /^(存在截断帧|长度检测仅|此历史报告)/.test(n))
+                .map(n => <p className="raw-warning" key={n}>{n}</p>)}
             </div>
+            <details className="report-details">
+              <summary>抓包质量与分析范围</summary>
+              <QualityOverview overview={report.quality_overview} />
+            </details>
+            {(report.id || report.summary || report.coverage) && (
+              <details className="report-details report-technical">
+                <summary>报告技术详情</summary>
+                <div className="dim">报告编号：<code>{report.id || '未记录'}</code></div>
             {report.summary && (
               <div className="report-summary report-summary-technical">
                 <span className="dim">{aiDirect ? 'AI 分析摘要：' : '规则摘要：'}</span>
@@ -363,18 +433,21 @@ export default function ReportPage() {
             )}
             {report.coverage && (
               aiDirect ? (
-                <div className="report-coverage dim">AI 直达分析使用 {report.coverage.frame_count ?? 0} 帧摘要，未运行本地规则覆盖统计。</div>
+                <div className="report-coverage dim">抓包共 {report.coverage.frame_count ?? '未记录'} 帧，实际抽样 {report.coverage.sampled_frames ?? '未记录'} 帧；未运行本地规则覆盖统计。</div>
               ) : (
                 <div className="report-coverage dim">
-                  专家告警覆盖：error {report.coverage.expert_errors ?? 0} / warn {report.coverage.expert_warns ?? 0}，
-                  未被规则覆盖 {report.coverage.unconsumed ?? 0} 帧
+                  专家告警覆盖：error {report.coverage.expert_errors ?? '未记录'} / warn {report.coverage.expert_warns ?? '未记录'}，
+                  未被规则覆盖 {report.coverage.unconsumed ?? '未记录'} 帧
                 </div>
               )
             )}
 
+              </details>
+            )}
+
             {grouped.length === 0 && (
               <div className="dim">
-                {aiDirect ? '本次为 AI 直达分析，未运行本地规则，因此不提供规则命中列表。' : '本报告没有检出任何问题。'}
+                {aiDirect ? '本次为 AI 直达分析，未运行本地规则，因此不提供规则命中列表。' : '未命中本地规则；请结合抓包质量和分析范围继续排查。'}
               </div>
             )}
 
@@ -386,7 +459,7 @@ export default function ReportPage() {
                     {meta.label}({g.items.length})
                   </div>
                   {g.items.map((f, i) => (
-                    <FindingCard key={`${f.rule_id}-${i}`} f={f} captureId={report.capture_id} />
+                    <FindingCard key={`${f.rule_id}-${i}`} f={f} captureId={report.capture_id} reportId={report.id} />
                   ))}
                 </div>
               );
@@ -397,7 +470,7 @@ export default function ReportPage() {
             <aside className="ai-panel">
               <div className="ai-panel-head">
                 <h3>{aiDirect ? 'AI 直达分析结果' : 'AI 辅助分析（可选）'}</h3>
-                <button className="btn small" disabled={aiBusy} onClick={() => void runAiAnalysis()}>
+                <button className="btn small" disabled={busy || aiBusy || !llmReady} onClick={() => void runAiAnalysis()}>
                   {aiBusy ? '分析中…' : 'AI 分析'}
                 </button>
               </div>
@@ -406,10 +479,10 @@ export default function ReportPage() {
           ) : (
             <aside className="ai-status-bar">
               <b>{aiDirect ? 'AI 直达分析:' : 'AI 辅助分析:'}</b>
-              <button className="btn small" disabled={aiBusy || !llmReady} onClick={() => void runAiAnalysis()}>
+              <button className="btn small" disabled={busy || aiBusy || !llmReady} onClick={() => void runAiAnalysis()}>
                 {aiBusy ? '分析中…' : 'AI 分析'}
               </button>
-              {llmReady ? <span>正在等待 AI 叙述，规则结论已完成;</span> : <><span>未配置 LLM——规则结论不受影响;</span><Link to="/settings">到设置页启用</Link></>}
+              {llmReady ? <span>{busy ? '正在等待 AI 叙述' : '暂无 AI 叙述'}</span> : <><span>未配置 LLM，本地规则仍可用。</span><Link to="/settings">到设置页启用</Link></>}
             </aside>
           )}
         </div>

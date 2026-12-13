@@ -58,11 +58,17 @@ export interface Finding {
   title: string;
   evidence_frames: number[];
   stats?: Record<string, unknown>;
+  display_stats?: { key: string; label: string; value: string }[];
   suggestion?: string;
   kb_ids?: string[];
+  kb_titles?: Record<string, string>;
 }
 
 export interface Report {
+  quality_overview?: {
+    metrics: { label: string; value: string }[];
+    notices: string[];
+  } | null;
   id: string;
   capture_id: string;
   created_at?: number;
@@ -79,6 +85,7 @@ export interface Report {
   coverage?: {
     mode?: string;
     frame_count?: number;
+    sampled_frames?: number;
     local_rules_skipped?: boolean;
     local_kb_skipped?: boolean;
     expert_errors?: number;
@@ -104,6 +111,8 @@ export interface AppSettings {
 }
 
 export interface KbArticle {
+  kind?: string;
+  pending_review?: boolean;
   id?: string;
   path?: string;
   file?: string;
@@ -180,4 +189,25 @@ export interface ImportResp {
 
 export interface AnalyzeResp {
   report_id: string;
+}
+
+export interface Comparison {
+  a: Pick<Report, 'id'|'capture_id'|'capture_name'|'created_at'|'analysis_mode'|'quality_overview'|'summary'|'narrative'> & { comparison_context?: Record<string, unknown> };
+  b: Comparison['a'];
+  status: string;
+  quantitative: boolean;
+  warnings: string[];
+  counts: Record<string, number>;
+  digest: string;
+  groups: { rule_id: string; category: string; label: string; a: Finding[]; b: Finding[];
+    a_tiers: Record<string,number>; b_tiers: Record<string,number>;
+    metrics: {key:string;label:string;unit:string;a:number|null;b:number|null;delta:number|null}[] }[];
+}
+
+export interface DiagnosticPreview {
+  token: string;
+  digest: string;
+  files: {name:string;content:string;size:number}[];
+  size: number;
+  omissions: Record<string,number|string>;
 }

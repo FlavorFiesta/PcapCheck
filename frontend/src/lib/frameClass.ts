@@ -75,3 +75,13 @@ export function classifyFrame(f: FrameRow): FrameClass {
   if (ex.hasError) return { cls: RED, label: '专家告警' };
   return { cls: null, label: null };
 }
+
+// The protocol column may contain DNS/TLS. Prefer the indexed transport;
+// legacy rows with no transport require an explicit choice.
+export function streamProtocol(frame: FrameRow): 'tcp' | 'udp' | null {
+  const tags = toStringArray(frame.analysis);
+  if (tags.includes('udp')) return 'udp';
+  if (tags.includes('tcp')) return 'tcp';
+  const protocol = frame.proto?.toLowerCase();
+  return protocol === 'tcp' || protocol === 'udp' ? protocol : null;
+}

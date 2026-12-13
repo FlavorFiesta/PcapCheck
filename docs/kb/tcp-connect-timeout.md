@@ -2,6 +2,7 @@
 title: TCP 建连重试后无响应
 rule_ids: [S18_TCP_CONNECT_TIMEOUT]
 protocols: [TCP]
+aliases: [端口不通, 连接超时, SYN超时, 连不上, 端口打不开]
 symptoms: 业务连接超时、客户端只见 SYN、服务端端口看似不可达
 severity: 中(疑似)
 ---

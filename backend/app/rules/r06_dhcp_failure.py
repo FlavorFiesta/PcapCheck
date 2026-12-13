@@ -44,8 +44,6 @@ def check(ctx: RuleContext):
             "nak_servers": dict(servers),
         },
         suggestion=(
-            "NAK 多因客户端请求的地址已不在服务器作用域、租约冲突或服务器迁移;"
-            "DECLINE 说明 Offer 的地址已被占用,排查私接 DHCP/静态 IP 冲突。"
-            "检查 DHCP 服务器作用域与中继配置,必要时释放续约(ipconfig /release && /renew)复测。"
+            "核对 NAK 来源、作用域、中继和租约记录。收到 DECLINE 时检查地址冲突和客户端探测报文。释放租约会中断连接，请勿在远程会话中直接操作。"
         ),
     )

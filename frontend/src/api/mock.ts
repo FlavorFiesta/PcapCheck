@@ -192,7 +192,7 @@ function mockReport(): Report {
         kb_ids: ['kb-tcp-retransmission'],
       },
       {
-        rule_id: 'R04_DNS_FAIL',
+        rule_id: 'R03_DNS_FAILURE',
         tier: 'confirmed',
         title: 'DNS 解析失败(SERVFAIL/NXDOMAIN)',
         evidence_frames: [63, 105, 147],
@@ -239,7 +239,7 @@ const KB_LIST: KbArticle[] = [
   {
     id: 'kb-dns-failure',
     title: 'DNS 解析失败(SERVFAIL / NXDOMAIN)',
-    rule_ids: ['R04_DNS_FAIL'],
+    rule_ids: ['R03_DNS_FAILURE'],
     protocols: ['DNS'],
     symptoms: '打开网页慢、域名无法解析',
     severity: 'high',
@@ -358,10 +358,11 @@ export async function mockRequest<T>(path: string, opts: MockOpts): Promise<T> {
   if (p === '/api/settings' && m === 'GET') return R(SETTINGS);
   if (p === '/api/settings' && m === 'PUT') return R(body as unknown as AppSettings);
   if (p === '/api/kb/articles' && m === 'GET') {
-    const rid = u.searchParams.get('rule_id');
-    return R(rid ? KB_LIST.filter((a) => a.rule_ids?.includes(rid)) : KB_LIST);
+    const q = (u.searchParams.get('q') ?? u.searchParams.get('rule_id') ?? '').toLowerCase();
+    return R(KB_LIST.filter(a => [a.title, a.symptoms, a.content, ...a.rule_ids ?? []]
+      .some(value => value?.toLowerCase().includes(q))));
   }
-  if (p.startsWith('/api/kb/articles/')) return R(KB_LIST[0]);
+  if (p.startsWith('/api/kb/articles/')) return R(KB_LIST.find(a => a.id === decodeURIComponent(p.slice('/api/kb/articles/'.length))) ?? null);
   if (p === '/api/live/interfaces') return R(IFACES);
   if (p === '/api/live/start' || p === '/api/live/stop') return R(undefined);
   if (p === '/api/live/status') return R({ running: false, frame_count: 0, ifaces: IFACES.length });

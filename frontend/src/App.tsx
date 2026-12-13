@@ -8,6 +8,7 @@ import HistoryPage from './pages/HistoryPage';
 import LivePage from './pages/LivePage';
 import KbPage from './pages/KbPage';
 import SettingsPage from './pages/SettingsPage';
+import ComparisonPage from './pages/ComparisonPage';
 
 export default function App() {
   return (
@@ -21,6 +22,7 @@ export default function App() {
             <Route path="/browse" element={<BrowsePage />} />
             <Route path="/report" element={<ReportPage />} />
             <Route path="/history" element={<HistoryPage />} />
+            <Route path="/comparison" element={<ComparisonPage />} />
             <Route path="/live" element={<LivePage />} />
             <Route path="/kb" element={<KbPage />} />
             <Route path="/settings" element={<SettingsPage />} />

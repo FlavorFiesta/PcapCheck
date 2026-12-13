@@ -124,9 +124,9 @@ def generate_direct_analysis(capture: Dict[str, Any], frames: List[Dict[str, Any
     llm = settings["llm"]
     masking = bool((settings.get("masking") or {}).get("enabled", False))
     try:
-        selected = frames[:160]
-        if len(frames) > 200:
-            selected += frames[-40:]
+        # The analysis pipeline already selects at most 200 frames, including
+        # the tail. Preserve that selection; only bound unsampled callers.
+        selected = frames if len(frames) <= 200 else frames[:160] + frames[-40:]
         frame_lines = []
         for frame in selected:
             frame_lines.append(json.dumps({
@@ -135,7 +135,7 @@ def generate_direct_analysis(capture: Dict[str, Any], frames: List[Dict[str, Any
                 "sport": frame.get("sport"), "dport": frame.get("dport"),
                 "proto": frame.get("proto"), "length": frame.get("length"),
                 "info": frame.get("info"), "stream": frame.get("stream"),
-                "analysis": frame.get("analysis") or [],
+                "analysis": [t for t in (frame.get("analysis") or []) if not t.startswith("obs.")],
                 "expert": frame.get("expert") or [],
             }, ensure_ascii=False, separators=(",", ":")))
         meta = {

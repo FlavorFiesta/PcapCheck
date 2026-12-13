@@ -1,6 +1,7 @@
 // 浏览页(核心):三窗格 + 过滤器 + 统计 + 流追踪
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { useFrameLayout } from '../components/FrameLayout';
 import FilterBar from '../components/FilterBar';
 import FollowStream from '../components/FollowStream';
 import FrameInfoPanel from '../components/FrameInfoPanel';
@@ -9,6 +10,8 @@ import ProtocolTree from '../components/ProtocolTree';
 import StatsPanel from '../components/StatsPanel';
 import { HSplitter, VSplitter } from '../components/Splitter';
 import type { FrameRow } from '../api/types';
+import { api } from '../api/endpoints';
+import { toastApiError } from '../components/toast';
 import { useApp } from '../store/appStore';
 import { useFrames } from '../store/framesStore';
 
@@ -19,30 +22,66 @@ export default function BrowsePage() {
   const captureParam = params.get('capture');
   const frameParam = params.get('frame');
   const currentId = useApp((s) => s.currentId);
+  const setCurrent = useApp((s) => s.setCurrent);
+  const captureId = captureParam ?? currentId;
+
+  useEffect(() => {
+    if (captureParam && captureParam !== useApp.getState().currentId) setCurrent(captureParam);
+  }, [captureParam, setCurrent]);
+
+  if (!captureId) return (
+    <div className="page browse-empty">
+      <h2>尚未选择捕获文件</h2>
+      <p className="dim">请使用顶部「导入文件」上传 pcap/pcapng，或「路径导入」导入后端本机文件；也可前往 <Link to="/live">实时抓包</Link> 抓取数据后分析。</p>
+    </div>
+  );
+  // 每个文件拥有独立的选择、流追踪、菜单与过滤预检生命周期。
+  return <CaptureBrowser key={captureId} captureId={captureId} frameParam={frameParam}/>;
+}
+
+function CaptureBrowser({captureId, frameParam}: {captureId: string; frameParam: string | null}) {
+  const layout = useFrameLayout();
+  const [retrying, setRetrying] = useState(false);
+  async function retryImport() {
+    setRetrying(true);
+    try {
+      await api.retryImport(captureId);
+      void useApp.getState().loadCaptures();
+      await useApp.getState().refreshMeta(captureId);
+    } catch (error) {
+      toastApiError(error, '无法重试解析');
+    } finally {
+      setRetrying(false);
+    }
+  }
+  const sourceReport = useLocation().state?.reportId;
   const meta = useApp((s) => s.meta);
   const metaLoading = useApp((s) => s.metaLoading);
-  const setCurrent = useApp((s) => s.setCurrent);
-
-  const captureId = captureParam ?? currentId;
+  const metaError = useApp((s) => s.metaError);
+  const refreshMeta = useApp((s) => s.refreshMeta);
+  const cachedCapture = useFrames((s) => s.captureId);
 
   const [listH, setListH] = useState(() => Math.max(180, Math.round(window.innerHeight * 0.38)));
   const [infoW, setInfoW] = useState(520);
   const [rightTab, setRightTab] = useState<RightTab>('info');
   const [selected, setSelected] = useState<FrameRow | null>(null);
   const [follow, setFollow] = useState<{ stream: number; proto: 'tcp' | 'udp' } | null>(null);
-  const [jumpTarget, setJumpTarget] = useState<number | null>(frameParam ? Number(frameParam) : null);
-  const [highlightNo, setHighlightNo] = useState<number | null>(frameParam ? Number(frameParam) : null);
+  const [jumpTarget, setJumpTarget] = useState<number | null>(null);
+  const [highlightNo, setHighlightNo] = useState<number | null>(null);
 
   const metaStatus = meta?.status ?? null;
 
-  // URL ?capture= -> 全局当前捕获
+  // 同一文件也可能从另一个证据入口跳转到新的帧号。
   useEffect(() => {
-    if (captureParam && captureParam !== currentId) setCurrent(captureParam);
-  }, [captureParam, currentId, setCurrent]);
+    const no = Number(frameParam);
+    setSelected(null);
+    setJumpTarget(Number.isSafeInteger(no) && no > 0 ? no : null);
+    setHighlightNo(Number.isSafeInteger(no) && no > 0 ? no : null);
+  }, [frameParam]);
 
   // 捕获就绪后打开帧数据(保留当前过滤表达式)
   useEffect(() => {
-    if (!captureId || metaLoading || metaStatus === 'importing') return;
+    if (meta?.id !== captureId || metaLoading || metaStatus !== 'ready') return;
     const st = useFrames.getState();
     if (st.captureId !== captureId) {
       st.open(captureId, st.filter);
@@ -50,23 +89,23 @@ export default function BrowsePage() {
       // 捕获从"导入中"变为"就绪":重新加载
       st.open(captureId, st.filter);
     }
-  }, [captureId, metaLoading, metaStatus]);
+  }, [captureId, meta, metaLoading, metaStatus]);
 
   // 跳转目标:有过滤时先清空(无过滤时帧号即行号),并设置高亮
   useEffect(() => {
-    if (jumpTarget == null) return;
+    if (jumpTarget == null || cachedCapture !== captureId) return;
     setHighlightNo(jumpTarget);
     const st = useFrames.getState();
     if (st.filter) st.applyFilter('');
-  }, [jumpTarget]);
+  }, [jumpTarget, cachedCapture, captureId]);
 
   // 高亮帧加载后自动选中,联动协议树
   const version = useFrames((s) => s.version);
   useEffect(() => {
-    if (highlightNo == null) return;
+    if (highlightNo == null || cachedCapture !== captureId || useFrames.getState().filter) return;
     const f = useFrames.getState().getFrame(highlightNo - 1);
     if (f) setSelected(f);
-  }, [highlightNo, version]);
+  }, [highlightNo, version, cachedCapture, captureId]);
 
   const handleSelect = useCallback((f: FrameRow) => {
     setSelected(f);
@@ -93,24 +132,36 @@ export default function BrowsePage() {
     setRightTab('info');
   }, []);
 
-  if (!captureId) {
-    return (
-      <div className="page browse-empty">
-        <h2>尚未选择捕获文件</h2>
-        <p className="dim">
-          请使用顶部「导入文件」上传 pcap/pcapng,或「路径导入」导入后端本机文件;
-          也可前往 <Link to="/live">实时抓包</Link> 抓取数据后分析。
-        </p>
-      </div>
-    );
-  }
+  if (metaError && meta?.id !== captureId) return (
+    <div className="page browse-empty" role="alert">
+      <p className="err-text">文件加载失败：{metaError}</p>
+      <button className="btn" onClick={() => void refreshMeta(captureId)}>重新加载文件</button>
+    </div>
+  );
+  if (meta?.id !== captureId) return <div className="page dim" role="status">正在加载文件…</div>;
+  if (metaStatus !== 'ready') return <div className="page" role="status">
+    <p>{metaStatus === 'importing' ? '文件仍在导入中。' : `文件导入失败：${meta.error ?? '请重新导入文件。'}`}</p>
+    {metaStatus === 'error' && <button className="btn primary" disabled={retrying || metaLoading}
+      onClick={() => void retryImport()}>重试解析</button>}{' '}
+    <button className="btn" onClick={() => void refreshMeta(captureId)}>重新加载文件</button>
+  </div>;
+  if (cachedCapture !== captureId) return <div className="page dim" role="status">正在加载报文…</div>;
 
   return (
     <div className="browse-page">
-      <FilterBar />
+      {metaError && <div className="load-recovery" role="alert">
+        <span className="err-text">文件刷新失败：{metaError}</span>
+        <button className="btn small" onClick={() => void refreshMeta(captureId)}>重新加载文件</button>
+      </div>}
+      <div className="browse-tools">
+        {sourceReport && <Link className="btn small" to={'/report?report=' + encodeURIComponent(sourceReport)}>返回诊断报告</Link>}
+        <FilterBar />
+        {layout.controls}
+      </div>
       <div className="browse-main">
         <div className="browse-list-wrap" style={{ height: listH }}>
           <FrameList
+            layout={layout}
             firstTs={meta?.first_ts}
             selectedNo={selected?.no ?? null}
             highlightNo={highlightNo}

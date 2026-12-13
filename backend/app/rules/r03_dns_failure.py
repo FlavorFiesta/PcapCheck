@@ -42,8 +42,6 @@ def check(ctx: RuleContext):
             "sample_names": list(dict.fromkeys(names))[:10],
         },
         suggestion=(
-            "NXDOMAIN 多为域名写错或域名已下线;SERVFAIL 多为权威/递归服务器异常或 DNSSEC 校验"
-            "失败。先确认域名拼写,再换公共 DNS(如 223.5.5.5 / 114.114.114.114)对比测试,"
-            "并检查本机 DNS 配置与内网 DNS 服务器的转发策略。"
+            "先核对域名拼写、解析视图和条件转发。内网域名只使用获准的内部解析器复测。SERVFAIL 表示查询未能完成，需结合解析器日志、区域配置和上游响应定位。"
         ),
     )

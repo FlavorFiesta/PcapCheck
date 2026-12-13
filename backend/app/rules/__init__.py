@@ -21,6 +21,7 @@ from . import (  # noqa: F401  按档位顺序导入以注册
     u16_malformed,
     u17_expert_fallback,
     coverage_expansion,
+    extended,
 )
 from .base import Finding, RuleContext, TIER_ORDER, TIER_ZH  # noqa: F401
 from .registry import all_rule_ids, register, run_all  # noqa: F401

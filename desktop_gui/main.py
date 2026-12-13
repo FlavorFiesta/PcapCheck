@@ -2,13 +2,15 @@
 """报文检查原生桌面 GUI。
 
 这个入口把网页端的核心诊断工作台移植为 Tkinter 原生窗口:
-深色侧栏、顶部导入栏、规则/AI 直达诊断报告、历史报告、实时抓包、知识库统计和系统设置均在本地窗口内完成。
+深色侧栏、顶部导入栏、规则/AI 直达诊断报告、证据详情、历史报告、实时抓包、知识库阅读和系统设置均在本地窗口内完成。
 诊断逻辑仍由 FastAPI/tshark/规则引擎提供,原生界面只负责交互和展示。
 """
 from __future__ import annotations
 
 import json
 import ctypes
+import os
+import socket
 import shutil
 import subprocess
 import sys
@@ -21,6 +23,25 @@ from typing import Any, Callable
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+
+try:
+    from .inspection import DetailPane, KnowledgePane, LatestRequest, window_size
+    from .import_queue import ImportQueue
+    from .import_queue_view import ImportQueuePane
+    from .browse_view import BrowsePane
+    from .quality_view import render_quality
+    from .report_view import Disclosure, wrapped, render_finding
+    from .comparison_view import ComparisonPane
+    from .diagnostic_view import DiagnosticPane
+except ImportError:
+    from inspection import DetailPane, KnowledgePane, LatestRequest, window_size
+    from import_queue import ImportQueue
+    from import_queue_view import ImportQueuePane
+    from browse_view import BrowsePane
+    from quality_view import render_quality
+    from report_view import Disclosure, wrapped, render_finding
+    from comparison_view import ComparisonPane
+    from diagnostic_view import DiagnosticPane
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -45,7 +66,7 @@ PANEL = "#1b1e25"
 PANEL2 = "#20242d"
 BORDER = "#2b3140"
 TEXT = "#d7dbe3"
-DIM = "#8b93a7"
+DIM = "#a3aab8"
 ACCENT = "#4f8cff"
 RED = "#ff6b62"
 ORANGE = "#ffa657"
@@ -98,7 +119,26 @@ def _enable_windows_dpi_awareness() -> None:
 
 
 class ApiError(RuntimeError):
-    pass
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+def api_download(path: str, body: dict[str, Any]) -> bytes:
+    request = urllib.request.Request(BASE_URL + path, data=json.dumps(body).encode('utf-8'),
+                                     headers={'Content-Type': 'application/json'}, method='POST')
+    try:
+        with urllib.request.urlopen(request, timeout=45) as response:
+            data = response.read(16 * 1024 * 1024 + 1)
+            if not data or len(data) > 16 * 1024 * 1024:
+                raise ApiError('导出内容为空或超过上限，请重新预览。')
+            return data
+    except urllib.error.HTTPError as exc:
+        try: detail = json.loads(exc.read(8192)).get('detail', '')
+        except (ValueError, AttributeError): detail = ''
+        raise ApiError(str(detail) or f'导出失败（{exc.code}），请重新预览。', status=exc.code) from exc
+    except urllib.error.URLError as exc:
+        raise ApiError('无法连接后端，请确认服务运行后重试。') from exc
 
 
 def api_request(path: str, method: str = "GET", body: dict[str, Any] | None = None,
@@ -115,7 +155,7 @@ def api_request(path: str, method: str = "GET", body: dict[str, Any] | None = No
             raw = response.read()
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:500]
-        raise ApiError(f"HTTP {exc.code}: {detail}") from exc
+        raise ApiError(f"HTTP {exc.code}: {detail}", status=exc.code) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise ApiError(f"无法连接报文检查后端: {exc}") from exc
     if not raw:
@@ -128,43 +168,95 @@ def api_request(path: str, method: str = "GET", body: dict[str, Any] | None = No
 
 def backend_ready() -> bool:
     try:
-        api_request("/api/captures", timeout=1.5)
-        return True
+        status = api_request("/api/health", timeout=1.5)
+        return isinstance(status, dict) and status.get("application") == "PcapCheck"
     except ApiError:
         return False
 
 
+def choose_backend_port(preferred: int = 8123) -> int:
+    """Use the preferred port when bindable, otherwise let Windows pick one."""
+    with socket.socket() as probe:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            probe.bind(("127.0.0.1", preferred))
+        except OSError:
+            probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def live_websocket_url() -> str:
+    return "ws" + BASE_URL[4:] + "/ws/live"
+
+
 def ensure_backend() -> subprocess.Popen[Any] | None:
     """启动本地后端;如果已有服务则不接管它。"""
+    global BASE_URL
     if backend_ready():
         return None
     log_path = RUNTIME_DATA / "desktop-gui-backend.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    log = log_path.open("a", encoding="utf-8")
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     if getattr(sys, "frozen", False):
         backend_exe = ROOT / "backend" / "PcapCheckBackend.exe"
         if not backend_exe.is_file():
-            log.close()
             raise ApiError(f"缺少后端程序: {backend_exe}")
-        command = [str(backend_exe), "--host", "127.0.0.1", "--port", "8123"]
+        command = [str(backend_exe), "--host", "127.0.0.1"]
         cwd = ROOT
     else:
         command = [str(PYTHON), "-m", "uvicorn", "app.main:app",
-                   "--host", "127.0.0.1", "--port", "8123"]
+                   "--host", "127.0.0.1"]
         cwd = BACKEND
-    process = subprocess.Popen(command, cwd=str(cwd), stdout=log, stderr=subprocess.STDOUT,
-                               creationflags=creationflags)
-    for _ in range(30):
-        if backend_ready():
-            return process
-        if process.poll() is not None:
-            log.close()
-            raise ApiError(f"后端启动失败,请查看日志: {log_path}")
-        time.sleep(0.5)
-    process.terminate()
-    log.close()
-    raise ApiError(f"后端启动超时,请查看日志: {log_path}")
+    # Retry if another process takes the port between probe and child startup.
+    for attempt in range(3):
+        port = choose_backend_port(8123 if attempt == 0 else 0)
+        BASE_URL = f"http://127.0.0.1:{port}"
+        env = dict(os.environ, PCAPCHECK_BACKEND_PORT=str(port))
+        with log_path.open("a", encoding="utf-8") as log:
+            process = subprocess.Popen(command + ["--port", str(port)], cwd=str(cwd),
+                                       env=env, stdout=log, stderr=subprocess.STDOUT,
+                                       creationflags=creationflags)
+        for _ in range(30):
+            if process.poll() is not None:
+                break
+            if backend_ready():
+                return process
+            time.sleep(0.5)
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+    raise ApiError(f"后端启动失败，已重试可用端口。请查看日志: {log_path}")
+
+
+def _new_report_request(owner: Any) -> int:
+    owner._report_generation = getattr(owner, "_report_generation", 0) + 1
+    return owner._report_generation
+
+
+def _report_request_current(owner: Any, generation: int, capture_id: str,
+                            report_id: str | None = None) -> bool:
+    if generation != getattr(owner, "_report_generation", 0):
+        return False
+    if str((owner.capture or {}).get("id") or "") != capture_id:
+        return False
+    return report_id is None or str((getattr(owner, "report", None) or {}).get("id")) == report_id
+
+
+def report_coverage_text(report: dict[str, Any]) -> str:
+    coverage = report.get("coverage") or {}
+    if report.get("analysis_mode") == "ai_direct" or report.get("engine") == "ai-direct":
+        count = coverage.get("sampled_frames")
+        sample = f"实际抽样 {count} 帧" if count is not None else "抽样数量未记录"
+        total = coverage.get('frame_count')
+        return f"抓包共 {total if total is not None else '未记录'} 帧，{sample}；未运行本地规则覆盖统计。"
+    return (f"专家告警覆盖：error {coverage.get('expert_errors') if coverage.get('expert_errors') is not None else '未记录'} / "
+            f"warn {coverage.get('expert_warns') if coverage.get('expert_warns') is not None else '未记录'}，"
+            f"未被规则覆盖 {coverage.get('unconsumed') if coverage.get('unconsumed') is not None else '未记录'} 帧")
 
 
 def norm_findings(value: Any) -> list[dict[str, Any]]:
@@ -182,12 +274,8 @@ def norm_findings(value: Any) -> list[dict[str, Any]]:
 def build_brief(report: dict[str, Any], findings: list[dict[str, Any]]) -> str:
     if report.get("analysis_mode") == "ai_direct" or report.get("engine") == "ai-direct":
         return "本报告由 AI 直达分析生成：已跳过本地规则引擎和知识库关联，结论请结合原始报文进一步核验。"
-    name = str(report.get("capture_name") or "").lower()
-    if not findings and "benign" in name and "dns" in name:
-        return ("这是一份良性（健康）DNS 流量基线样本，未命中报文检查规则引擎的任何确诊 / 疑似 / 潜在规则，"
-                "属于合成测试负样本，预期输出“无故障”。")
     if not findings:
-        return "本次抓包未命中报文检查规则引擎的确诊 / 疑似 / 潜在规则，当前未发现规则定义范围内的异常。"
+        return "本次抓包未命中报文检查规则引擎的确诊 / 疑似 / 潜在规则；未命中规则不等于网络健康，请结合抓包质量和分析范围核验。"
     labels = (("confirmed", "确诊故障"), ("suspect", "疑似问题"), ("potential", "潜在风险"))
     parts = []
     for tier, label in labels:
@@ -254,16 +342,24 @@ class DesktopApp(TkRoot):
         self.capture: dict[str, Any] | None = None
         self.all_captures: list[dict[str, Any]] = []
         self.captures: list[dict[str, Any]] = []
+        self._capture_suffixes: dict[str, str] = {}
         self.report_records: list[dict[str, Any]] = []
         self.reports_by_capture: dict[str, list[dict[str, Any]]] = {}
         self.busy = False
         self.title("报文检查")
-        self.geometry("1600x900")
-        self.minsize(1280, 720)
+        width, height = window_size(self.winfo_screenwidth(), self.winfo_screenheight())
+        self.geometry(f"{width}x{height}")
+        self.minsize(min(1000, width), min(560, height))
         self.configure(bg=BG)
         self.protocol("WM_DELETE_WINDOW", self.close)
         self._configure_styles()
         self._build_shell()
+        self.import_queue = ImportQueue(self, api_request, self._queue_changed, self._queue_ready)
+        self._queue_holds_busy = False
+        self.queue_view.refresh(self.import_queue)
+        self.dependency_loader = LatestRequest(self, lambda path: api_request(path, timeout=75))
+        self.after(300, self.refresh_dependencies)
+        self.elapsed_timer = self.after(1000, self._update_elapsed)
         self.show_page("report")
         self.after(100, self.refresh_captures)
         self._set_status("就绪。请选择 pcap/pcapng 文件，再选择规则诊断或 AI 直达分析。")
@@ -296,12 +392,20 @@ class DesktopApp(TkRoot):
         style.configure("Vertical.TScrollbar", background=PANEL2, troughcolor=BG,
                         bordercolor=BG, arrowcolor=DIM, lightcolor=PANEL2, darkcolor=PANEL2)
         style.map("Vertical.TScrollbar", background=[("active", BORDER)])
+        style.configure("Horizontal.TScrollbar", background=BORDER, troughcolor=BG,
+                        bordercolor=BG, arrowcolor=DIM, lightcolor=BORDER, darkcolor=BORDER)
+        style.map("Horizontal.TScrollbar", background=[("active", DIM)])
+        style.configure("Treeview", bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
+        style.configure("Treeview.Heading", background=PANEL2, foreground=DIM, padding=(6, 5),
+                        relief="flat", borderwidth=0, font=("Microsoft YaHei UI", 9, "bold"),
+                        lightcolor=PANEL2, darkcolor=PANEL2, bordercolor=PANEL2)
+        style.map("Treeview.Heading", background=[("active", BORDER)])
 
     def _button(self, parent: tk.Misc, text: str, command: Callable[[], None],
                 primary: bool = False) -> tk.Button:
         return tk.Button(
             parent, text=text, command=command, font=("Microsoft YaHei UI", 10),
-            fg="#ffffff" if primary else TEXT, bg=ACCENT if primary else PANEL2,
+            fg="#ffffff" if primary else TEXT, bg="#2863bf" if primary else PANEL2,
             activeforeground="#ffffff", activebackground="#4279df" if primary else "#2b3140",
             disabledforeground=DIM, highlightbackground=BORDER, highlightcolor=ACCENT,
             relief="flat", bd=0, padx=12, pady=6, cursor="hand2",
@@ -317,29 +421,47 @@ class DesktopApp(TkRoot):
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(1, weight=1)
         self.sidebar = tk.Frame(self, bg=DEEP, width=190)
-        self.sidebar.grid(row=0, column=0, rowspan=2, sticky="nsew")
+        self.sidebar.grid(row=0, column=0, sticky="nsew")
         self.sidebar.grid_propagate(False)
         brand = tk.Frame(self.sidebar, bg=DEEP)
         brand.pack(fill="x", padx=22, pady=(28, 28))
-        tk.Label(brand, image=self._app_icon, bg=DEEP).pack(anchor="w", pady=(0, 12))
-        self._label(brand, "报文检查", font=("Microsoft YaHei UI", 17, "bold")).pack(anchor="w")
-        self._label(brand, "网络诊断工作台", fg=DIM, font=("Microsoft YaHei UI", 9)).pack(anchor="w", pady=(5, 0))
+        name = self._label(brand, "报文检查", font=("Microsoft YaHei UI", 17, "bold"))
+        name.pack(anchor="w")
+        subtitle = self._label(brand, "网络诊断工作台", fg=DIM, font=("Microsoft YaHei UI", 9))
+        subtitle.pack(anchor="w", pady=(5, 0))
         self.nav_buttons: dict[str, tk.Button] = {}
-        for key, label in (("report", "一键分析"), ("captures", "报文列表"), ("history", "历史"),
+        for key, label in (("report", "一键分析"), ("imports", "导入队列"), ("browse", "报文浏览"),
+                           ("captures", "文件管理"), ("history", "历史"),
                            ("live", "实时抓包"), ("kb", "知识库"), ("settings", "设置")):
             btn = tk.Button(self.sidebar, text=label, anchor="w", command=lambda k=key: self.show_page(k),
                             bg=DEEP, fg=DIM, activebackground="#1b2435", activeforeground=ACCENT,
                             relief="flat", bd=0, padx=28, pady=10, font=("Microsoft YaHei UI", 11))
             btn.pack(fill="x", padx=12, pady=3)
             self.nav_buttons[key] = btn
-        footer = tk.Frame(self.sidebar, bg=DEEP)
-        footer.pack(side="bottom", fill="x", padx=8, pady=16)
+        footer = tk.Frame(self, bg=DEEP)
+        footer.grid(row=1, column=0, columnspan=2, sticky="ew")
+        footer.grid_columnconfigure(1, weight=1)
         self.backend_label = tk.Label(footer, text="● 后端检查中", bg=DEEP, fg=YELLOW,
-                                      font=("Microsoft YaHei UI", 9), anchor="center")
-        self.backend_label.pack(fill="x", pady=(0, 5))
-        tk.Label(footer, text="v1.0.8", bg=DEEP, fg=DIM,
-                 font=("Microsoft YaHei UI", 9), wraplength=145).pack(fill="x")
+                                      font=("Microsoft YaHei UI", 9), width=15)
+        self.backend_label.grid(row=0, column=0, padx=10)
+        self.status = tk.Label(footer, text="", bg=DEEP, fg=DIM, anchor="w", width=1,
+                               font=("Microsoft YaHei UI", 9), padx=12, pady=6)
+        self.status.grid(row=0, column=1, sticky="ew")
+        tk.Label(footer, text="v1.2.1", bg=DEEP, fg=DIM, font=("Consolas", 9)).grid(
+            row=0, column=2, padx=16)
 
+        def fit_sidebar(event):
+            compact = event.height < 760
+            if compact:
+                subtitle.pack_forget()
+            else:
+                subtitle.pack(anchor="w", pady=(5, 0))
+            brand.pack_configure(pady=10 if compact else 20)
+            for button in self.nav_buttons.values():
+                button.configure(pady=2 if compact else 5)
+                button.pack_configure(pady=1 if compact else 2)
+
+        self.sidebar.bind("<Configure>", fit_sidebar)
         self.page_host = tk.Frame(self, bg=BG)
         self.page_host.grid(row=0, column=1, sticky="nsew")
         self.page_host.grid_rowconfigure(0, weight=1)
@@ -351,10 +473,20 @@ class DesktopApp(TkRoot):
         self._build_live_page()
         self._build_kb_page()
         self._build_settings_page()
+        self.evidence_view = DetailPane(self.page_host, lambda path: api_request(path, timeout=75),
+                                        lambda: self.show_page("report"), self._locate_evidence)
+        self.evidence_view.grid(row=0, column=0, sticky="nsew")
+        self.pages["evidence"] = self.evidence_view
+        self.queue_view = ImportQueuePane(self.page_host, self.choose_capture, self._toggle_queue_pause,
+                                          self._retry_queue_task, self._open_queue_task,
+                                          lambda key: self._open_queue_task(key, diagnose=True))
+        self.browse_view = BrowsePane(self.page_host, lambda path: api_request(path, timeout=135),
+                                      self.choose_capture, self._go_diagnose)
+        self.browse_view.grid(row=0, column=0, sticky="nsew")
+        self.pages["browse"] = self.browse_view
+        self.queue_view.grid(row=0, column=0, sticky="nsew")
+        self.pages["imports"] = self.queue_view
 
-        self.status = tk.Label(self, text="", bg=DEEP, fg=DIM, anchor="w",
-                               font=("Microsoft YaHei UI", 9), padx=12, pady=5)
-        self.status.grid(row=1, column=1, sticky="ew")
 
     def _make_placeholder(self, title: str, desc: str) -> tk.Frame:
         page = tk.Frame(self.page_host, bg=BG)
@@ -377,7 +509,7 @@ class DesktopApp(TkRoot):
 
         head = tk.Frame(page, bg=BG)
         head.grid(row=0, column=0, sticky="ew", padx=28, pady=(24, 12))
-        tk.Label(head, text="报文列表", bg=BG, fg=TEXT,
+        tk.Label(head, text="文件管理", bg=BG, fg=TEXT,
                  font=("Microsoft YaHei UI", 19, "bold")).pack(side="left")
         self._button(head, "刷新列表", self.refresh_captures).pack(side="right")
 
@@ -418,7 +550,7 @@ class DesktopApp(TkRoot):
     def _render_capture_list(self, captures: list[dict[str, Any]], error: str | None = None) -> None:
         self._clear_children(self.capture_list_content)
         if error:
-            tk.Label(self.capture_list_content, text=f"加载报文列表失败：{error}", bg=BG, fg=RED,
+            tk.Label(self.capture_list_content, text=f"加载文件管理失败：{error}", bg=BG, fg=RED,
                      font=("Microsoft YaHei UI", 10), anchor="w").grid(row=0, column=0, sticky="ew", pady=16)
             return
         if not captures:
@@ -444,16 +576,19 @@ class DesktopApp(TkRoot):
             head = tk.Frame(card, bg=PANEL)
             head.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 4))
             tk.Label(head, text=str(capture.get("name") or "未命名报文"), bg=PANEL, fg=TEXT,
-                     font=("Microsoft YaHei UI", 12, "bold"), anchor="w").pack(side="left")
+                     font=("Microsoft YaHei UI", 12, "bold"), anchor="w").pack(side="left", fill="x", expand=True)
             tk.Label(head, text=status_text, bg="#172238" if status == "ready" else "#2c281d",
                      fg=status_color, font=("Microsoft YaHei UI", 9), padx=8, pady=3).pack(side="left", padx=10)
             tk.Label(head, text=f"{capture.get('frame_count', 0)} 帧 · {self._format_size(capture.get('size'))}",
                      bg=PANEL, fg=DIM, font=("Consolas", 9)).pack(side="left")
-            actions = tk.Frame(head, bg=PANEL)
-            actions.pack(side="right")
+            actions = tk.Frame(card, bg=PANEL)
+            actions.grid(row=1, column=0, sticky="w", padx=13, pady=(4, 10))
             if status == "ready":
+                self._button(actions, "浏览报文", lambda c=capture: self._browse(c), primary=True).pack(side="left", padx=3)
                 self._button(actions, "查看报告", lambda c=capture: self._open_capture_record(c)).pack(side="left", padx=3)
                 self._button(actions, "下载报文", lambda c=capture: self._download_capture(c)).pack(side="left", padx=3)
+            elif status == "error" and capture.get("path"):
+                self._button(actions, "重试解析", lambda c=capture: self._retry_capture(c)).pack(side="left", padx=3)
             delete = self._button(actions, "删除", lambda c=capture: self._delete_capture_record(c))
             delete.configure(fg=RED, activeforeground="#ffffff")
             delete.pack(side="left", padx=(3, 0))
@@ -461,10 +596,10 @@ class DesktopApp(TkRoot):
             path_text = str(capture.get("path") or "")
             if path_text:
                 tk.Label(card, text=f"路径：{path_text}", bg=PANEL, fg=DIM,
-                         font=("Consolas", 8), anchor="w").grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 8))
+                         font=("Consolas", 8), anchor="w").grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 8))
 
             report_box = tk.Frame(card, bg=PANEL2)
-            report_box.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 14))
+            report_box.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 14))
             report_box.grid_columnconfigure(0, weight=1)
             tk.Label(report_box, text=f"已分析报告（{len(reports)}）", bg=PANEL2, fg=ACCENT,
                      font=("Microsoft YaHei UI", 10, "bold"), anchor="w").grid(
@@ -522,7 +657,7 @@ class DesktopApp(TkRoot):
         if not report_id:
             return
         destination = filedialog.asksaveasfilename(
-            title="下载 HTML 报告", defaultextension=".html",
+            title="下载 HTML 原文（未脱敏，分享前请检查）", defaultextension=".html",
             initialfile=f"pcapcheck-report-{report_id}.html",
             filetypes=[("HTML", "*.html"), ("All files", "*.*")],
         )
@@ -546,10 +681,10 @@ class DesktopApp(TkRoot):
         def worker() -> None:
             try:
                 api_request(f"/api/captures/{capture_id}", "DELETE")
-                if self.capture and self.capture.get("id") == capture_id:
-                    self.capture = None
-                    self.report = None
-                    self.after(0, lambda: self._render_empty_report())
+                def remove_from_views():
+                    self._forget_queued_capture(capture_id)
+                    self._set_captures([c for c in self.all_captures if c.get("id") != capture_id])
+                self.after(0, remove_from_views)
                 self.after(0, self.refresh_captures)
                 self.after(0, self.refresh_history)
                 self.root_status("报文及对应报告已删除。")
@@ -558,9 +693,13 @@ class DesktopApp(TkRoot):
         threading.Thread(target=worker, daemon=True).start()
 
     def _build_history_page(self) -> None:
+        self.comparison_view = ComparisonPane(self.page_host, api_request, api_download, self.open_evidence,
+                                               lambda: self.show_page('history'))
+        self.comparison_view.grid(row=0, column=0, sticky='nsew')
+        self.pages['comparison'] = self.comparison_view
         page = tk.Frame(self.page_host, bg=BG)
         page.grid(row=0, column=0, sticky="nsew")
-        page.grid_rowconfigure(1, weight=1)
+        page.grid_rowconfigure(2, weight=1)
         page.grid_columnconfigure(0, weight=1)
         self.pages["history"] = page
         head = tk.Frame(page, bg=BG)
@@ -568,8 +707,13 @@ class DesktopApp(TkRoot):
         tk.Label(head, text="历史报告", bg=BG, fg=TEXT,
                  font=("Microsoft YaHei UI", 19, "bold")).pack(side="left")
         self._button(head, "刷新历史", self.refresh_history).pack(side="right")
+        self._button(head, "报告对比", lambda: self.show_page('comparison')).pack(side='right', padx=10)
+        self.comparison_summary = tk.Label(page, text='基准 A：未选择\n对照 B：未选择', bg=BG, fg=DIM,
+                                           anchor='w', justify='left', wraplength=900)
+        self.comparison_summary.grid(row=1, column=0, sticky='ew', padx=28, pady=(0,12))
+        self.comparison_summary.bind('<Configure>', lambda e: self.comparison_summary.configure(wraplength=max(200,e.width)))
         self.history_scroll = ScrollableFrame(page, bg=BG)
-        self.history_scroll.grid(row=1, column=0, sticky="nsew", padx=28, pady=(0, 20))
+        self.history_scroll.grid(row=2, column=0, sticky="nsew", padx=28, pady=(0, 20))
         self.history_scroll.inner.grid_columnconfigure(0, weight=1)
         self.history_content = self.history_scroll.inner
         self._render_history([])
@@ -599,6 +743,12 @@ class DesktopApp(TkRoot):
             return str(value or "-")
 
     def _render_history(self, reports: list[dict[str, Any]], error: str | None = None) -> None:
+        if not error:
+            valid_ids = {r.get('id') for r in reports}
+            for side, selected in self.comparison_view.selection.items():
+                if selected and selected['id'] not in valid_ids:
+                    self.comparison_view.set_side(side, None)
+            self._comparison_summary_update()
         self._clear_children(self.history_content)
         if error:
             tk.Label(self.history_content, text=f"加载历史失败：{error}", bg=BG, fg=RED,
@@ -631,6 +781,10 @@ class DesktopApp(TkRoot):
                 row=1, column=1, padx=8, pady=(0, 12), sticky="ew")
             actions = tk.Frame(card, bg=PANEL)
             actions.grid(row=0, column=2, rowspan=2, padx=14, pady=12)
+            choices = tk.Frame(card, bg=PANEL)
+            choices.grid(row=2, column=1, columnspan=2, sticky='w', padx=8, pady=(0,10))
+            for side,label in [('a','设为基准'),('b','设为对照')]:
+                self._button(choices,label,lambda s=side,r=report:self._comparison_select(s,r)).pack(side='left',padx=(0,8))
             self._button(actions, "查看", lambda r=report: self._open_history_report(r)).pack(side="left", padx=(0, 6))
             self._button(actions, "下载 HTML", lambda r=report: self._download_report_html(r)).pack(
                 side="left", padx=(0, 6))
@@ -644,6 +798,14 @@ class DesktopApp(TkRoot):
             capture = {"id": report.get("capture_id"), "name": report.get("capture_name", ""),
                        "frame_count": report.get("capture_frame_count", 0)}
         self.render_report(capture, report)
+
+    def _comparison_select(self, side, report):
+        self.comparison_view.set_side(side,report)
+        self._comparison_summary_update()
+        self.root_status(f"已设置{'基准 A' if side=='a' else '对照 B'}：{report.get('capture_name') or report['id']}。点击“报告对比”查看选择。")
+
+    def _comparison_summary_update(self):
+        self.comparison_summary.configure(text='\n'.join(label.cget('text') for label in self.comparison_view.labels.values()))
 
     def _delete_history_report(self, report: dict[str, Any]) -> None:
         report_id = str(report.get("id", ""))
@@ -786,7 +948,7 @@ class DesktopApp(TkRoot):
             import asyncio
             import websockets
             try:
-                async with websockets.connect("ws://127.0.0.1:8123/ws/live", ping_interval=20) as socket:
+                async with websockets.connect(live_websocket_url(), ping_interval=20) as socket:
                     while not self.live_stop_event.is_set():
                         try:
                             raw = await asyncio.wait_for(socket.recv(), timeout=1.0)
@@ -864,6 +1026,8 @@ class DesktopApp(TkRoot):
         self.live_hint_label.configure(text="提示：已收到报文，实时抓包正常运行。", fg=GREEN)
 
     def analyze_live(self) -> None:
+        generation = _new_report_request(self)
+        capture_id = str((self.capture or {}).get("id") or "")
         def worker() -> None:
             try:
                 if self.live_running:
@@ -872,7 +1036,10 @@ class DesktopApp(TkRoot):
                 result = api_request("/api/live/analyze", "POST", {"name": "实时抓包"}, timeout=120)
                 capture = api_request(f"/api/captures/{result['capture_id']}")
                 report = api_request(f"/api/reports/{result['report_id']}")
-                self.after(0, lambda: self.render_report(capture, report))
+                def apply_report() -> None:
+                    if _report_request_current(self, generation, capture_id):
+                        self.render_report(capture, report)
+                self.after(0, apply_report)
                 self.after(0, self.refresh_captures)
                 self.after(0, self.refresh_history)
             except Exception as exc:  # noqa: BLE001
@@ -887,42 +1054,12 @@ class DesktopApp(TkRoot):
         head = tk.Frame(page, bg=BG)
         head.grid(row=0, column=0, sticky="ew", padx=28, pady=(24, 12))
         tk.Label(head, text="知识库", bg=BG, fg=TEXT, font=("Microsoft YaHei UI", 19, "bold")).pack(side="left")
-        self._button(head, "刷新统计", self.refresh_kb_stats).pack(side="right")
-        self.kb_stats_label = tk.Frame(page, bg=BG)
-        self.kb_stats_label.grid(row=1, column=0, sticky="ew", padx=28, pady=8)
-        for column in range(4):
-            self.kb_stats_label.grid_columnconfigure(column, weight=1)
-        self.kb_path_label = tk.Label(page, text="", bg=BG, fg=DIM, font=("Microsoft YaHei UI", 10), anchor="w")
-        self.kb_path_label.grid(row=2, column=0, sticky="ew", padx=28, pady=12)
-        self.refresh_kb_stats()
+        page.grid_rowconfigure(1, weight=1)
+        self.knowledge_view = KnowledgePane(page, api_request)
+        self.knowledge_view.grid(row=1, column=0, sticky="nsew", padx=28, pady=(8, 24))
 
     def refresh_kb_stats(self) -> None:
-        def worker() -> None:
-            try:
-                data = api_request("/api/kb/articles")
-                articles = data.get("articles", []) if isinstance(data, dict) else []
-                settings = api_request("/api/settings")
-                self.after(0, lambda: self._render_kb_stats(articles, settings.get("kb_dir", "") if isinstance(settings, dict) else ""))
-            except Exception as exc:  # noqa: BLE001
-                self.after(0, lambda exc=exc: self._render_kb_stats([], "", str(exc)))
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _render_kb_stats(self, articles: list[dict[str, Any]], path: str, error: str | None = None) -> None:
-        self._clear_children(self.kb_stats_label)
-        if error:
-            tk.Label(self.kb_stats_label, text=f"知识库读取失败：{error}", bg=BG, fg=RED,
-                     font=("Microsoft YaHei UI", 10)).grid(row=0, column=0, columnspan=4, sticky="w")
-            return
-        rule_ids = {str(r) for a in articles for r in (a.get("rule_ids") or [])}
-        protocols = {str(p) for a in articles for p in (a.get("protocols") or [])}
-        stats = (("文章数量", len(articles), ACCENT), ("覆盖规则", len(rule_ids), GREEN),
-                 ("涉及协议", len(protocols), YELLOW), ("来源", "本地 Markdown", ORANGE))
-        for index, (label, value, color) in enumerate(stats):
-            card = tk.Frame(self.kb_stats_label, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
-            card.grid(row=0, column=index, sticky="ew", padx=(0 if index == 0 else 8, 0))
-            tk.Label(card, text=str(value), bg=PANEL, fg=color, font=("Consolas", 22, "bold")).pack(anchor="w", padx=16, pady=(14, 2))
-            tk.Label(card, text=label, bg=PANEL, fg=DIM, font=("Microsoft YaHei UI", 10)).pack(anchor="w", padx=16, pady=(0, 14))
-        self.kb_path_label.configure(text=f"知识库目录：{path or '未配置'}\n报告中的规则命中会自动关联对应知识库文章。")
+        self.knowledge_view.refresh()
 
     def _build_settings_page(self) -> None:
         page = tk.Frame(self.page_host, bg=BG)
@@ -931,8 +1068,12 @@ class DesktopApp(TkRoot):
         self.pages["settings"] = page
         tk.Label(page, text="系统设置", bg=BG, fg=TEXT, font=("Microsoft YaHei UI", 19, "bold")).grid(
             row=0, column=0, sticky="w", padx=28, pady=(24, 12))
-        form = tk.Frame(page, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
-        form.grid(row=1, column=0, sticky="ew", padx=28, pady=4)
+        page.grid_rowconfigure(1, weight=1)
+        scroll = ScrollableFrame(page, bg=BG)
+        scroll.grid(row=1, column=0, sticky="nsew", padx=28, pady=(4, 20))
+        scroll.inner.grid_columnconfigure(0, weight=1)
+        form = tk.Frame(scroll.inner, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
+        form.grid(row=0, column=0, sticky="ew")
         form.grid_columnconfigure(1, weight=1)
         self.settings_vars: dict[str, tk.Variable] = {
             "tshark_path": tk.StringVar(), "base_url": tk.StringVar(), "api_key": tk.StringVar(),
@@ -958,7 +1099,7 @@ class DesktopApp(TkRoot):
         tk.Label(form, text="隐私保护", bg=PANEL, fg=ACCENT,
                  font=("Microsoft YaHei UI", 13, "bold")).grid(row=row, column=0, columnspan=2,
                                                                sticky="w", padx=18, pady=(18, 8)); row += 1
-        masking = tk.Checkbutton(form, text="分析前对 IP / 域名脱敏（默认关闭）", variable=self.settings_vars["masking_enabled"],
+        masking = tk.Checkbutton(form, text="发送给 AI 前处理 IP 和域名（原文报告及导出不脱敏）", variable=self.settings_vars["masking_enabled"],
                                  bg=PANEL, fg=TEXT, activebackground=PANEL, activeforeground=TEXT,
                                  selectcolor=PANEL2, anchor="w", font=("Microsoft YaHei UI", 10))
         masking.grid(row=row, column=0, columnspan=2, sticky="w", padx=18, pady=5); row += 1
@@ -969,6 +1110,8 @@ class DesktopApp(TkRoot):
         self._button(actions, "测试 API 连接", self.test_llm_settings).pack(side="left", padx=(0, 8))
         self._button(actions, "保存设置", self.save_settings, primary=True).pack(side="left")
         self.settings_loaded = False
+        self.diagnostic_view = DiagnosticPane(scroll.inner, lambda path, method, body: api_request(path, method, body, timeout=45), api_download)
+        self.diagnostic_view.grid(row=1, column=0, sticky='nsew', pady=(16,0))
 
     def _settings_entry(self, parent: tk.Misc, row: int, label: str, key: str,
                         placeholder: str, password: bool = False) -> int:
@@ -976,8 +1119,12 @@ class DesktopApp(TkRoot):
             row=row, column=0, sticky="w", padx=18, pady=5)
         tk.Entry(parent, textvariable=self.settings_vars[key], show="*" if password else "",
                  bg=PANEL2, fg=TEXT, insertbackground=TEXT, relief="flat", font=("Consolas", 10),
-                 width=70).grid(row=row, column=1, sticky="ew", padx=(0, 18), pady=5, ipady=5)
-        return row + 1
+                 width=30).grid(row=row, column=1, sticky="ew", padx=(0, 18), pady=5, ipady=5)
+        help_label = tk.Label(parent, text=placeholder, bg=PANEL, fg=DIM,
+                             font=("Microsoft YaHei UI", 9), anchor="w", justify="left")
+        help_label.grid(row=row + 1, column=1, sticky="ew", padx=(0, 18), pady=(0, 8))
+        help_label.bind("<Configure>", lambda e: help_label.configure(wraplength=max(100, e.width)))
+        return row + 2
 
     def load_settings_form(self) -> None:
         def worker() -> None:
@@ -1015,6 +1162,7 @@ class DesktopApp(TkRoot):
                 saved = api_request("/api/settings", "PUT", payload)
                 self.after(0, lambda: self._apply_settings(saved))
                 self.after(0, lambda: self.settings_message.configure(text="设置已保存。", fg=GREEN))
+                self.after(0, self.refresh_dependencies)
             except Exception as exc:  # noqa: BLE001
                 self.after(0, lambda exc=exc: self.settings_message.configure(text=f"保存失败：{exc}", fg=RED))
         threading.Thread(target=worker, daemon=True).start()
@@ -1038,9 +1186,17 @@ class DesktopApp(TkRoot):
         self.pages["report"] = page
 
         heading = tk.Frame(page, bg=BG)
-        heading.grid(row=0, column=0, sticky="ew", padx=32, pady=(26, 20))
+        self.report_heading = heading
+        heading.grid(row=0, column=0, sticky="ew", padx=32, pady=(18, 12))
         self._label(heading, "一键分析", font=("Microsoft YaHei UI", 20, "bold")).pack(anchor="w")
         self._label(heading, "从一份抓包开始，定位网络中的异常。", fg=DIM).pack(anchor="w", pady=(6, 0))
+        checks = tk.Frame(heading, bg=BG)
+        checks.pack(fill="x", pady=(8, 0))
+        self._button(checks, "重新检测", self.refresh_dependencies).pack(side="right")
+        self._button(checks, "设置", lambda: self.show_page("settings")).pack(side="right", padx=8)
+        self.dependency_label = self._label(checks, "运行环境检查中…", fg=DIM, justify="left", wraplength=650)
+        self.dependency_label.pack(side="left", fill="x", expand=True)
+        self.dependency_label.bind("<Configure>", lambda e: self.dependency_label.configure(wraplength=max(200, e.width)))
 
         self.drop_zone = tk.Frame(
             page, bg=PANEL, cursor="hand2", height=138, takefocus=True,
@@ -1056,7 +1212,7 @@ class DesktopApp(TkRoot):
         )
         self.drop_title.pack()
         self.drop_hint = tk.Label(
-            drop_copy, text="支持 PCAP、PCAPNG、CAP 及 gzip 压缩抓包 · 每次导入一个文件",
+            drop_copy, text="支持 PCAP、PCAPNG、CAP 及 gzip 抓包 · 可多选或拖入多个文件",
             bg=PANEL, fg=DIM, font=("Microsoft YaHei UI", 9), cursor="hand2",
         )
         self.drop_hint.pack(pady=(10, 0))
@@ -1079,26 +1235,35 @@ class DesktopApp(TkRoot):
                                                  state="readonly", style="Dark.TCombobox", width=28)
         self.report_capture_combo.grid(row=0, column=1, padx=(0, 16), ipady=5, sticky="ew")
         self.report_capture_combo.bind("<<ComboboxSelected>>", self._on_report_capture)
-        self.analyze_btn = self._button(toolbar, "开始诊断", self.analyze_selected, primary=True)
-        self.analyze_btn.grid(row=0, column=2, padx=(0, 8))
-        self.ai_btn = self._button(toolbar, "AI 分析", self.analyze_ai_direct)
+        self.report_browse_btn = self._button(toolbar, "浏览报文", self._browse_selected)
+        self.report_browse_btn.configure(state="disabled", fg="#a9caff", bg="#20324e",
+                                         activebackground="#304c75", disabledforeground="#8894a7")
+        self.report_browse_btn.grid(row=0, column=2, padx=(0, 8))
+        self.analyze_btn = self._button(toolbar, "开始本地诊断", self.analyze_selected, primary=True)
+        self.analyze_btn.grid(row=0, column=3, padx=(0, 8))
+        self.ai_btn = self._button(toolbar, "AI 直达分析", self.analyze_ai_direct)
         self.ai_btn.configure(state="disabled")
-        self.ai_btn.grid(row=0, column=3)
+        self.ai_btn.grid(row=0, column=4)
         self._label(toolbar, "诊断报告", fg=DIM, font=("Microsoft YaHei UI", 9)).grid(row=1, column=0, sticky="w", padx=(0, 14), pady=(16, 0))
         self.report_var = tk.StringVar(value="")
         self.report_combo = ttk.Combobox(toolbar, textvariable=self.report_var, state="readonly",
                                          style="Dark.TCombobox", width=26)
-        self.report_combo.grid(row=1, column=1, padx=(0, 16), pady=(16, 0), ipady=5, sticky="ew")
+        self.report_combo.grid(row=1, column=1, columnspan=2, padx=(0, 8), pady=(16, 0), ipady=5, sticky="ew")
         self.report_combo.bind("<<ComboboxSelected>>", self._on_report_selected)
         self.report_progress = ttk.Progressbar(toolbar, style="Dark.Horizontal.TProgressbar",
                                                mode="determinate", maximum=100, length=180)
-        self.report_progress.grid(row=1, column=2, padx=(0, 8), pady=(16, 0), sticky="ew")
+        self.report_progress.grid(row=1, column=3, padx=(0, 8), pady=(12, 0), sticky="ew")
+        self.report_progress.grid_remove()
         stage_slot = tk.Frame(toolbar, bg=BG, width=150, height=39)
-        stage_slot.grid(row=1, column=3, pady=(16, 0), sticky="ew")
+        stage_slot.grid(row=1, column=3, padx=(0, 8), pady=(12, 0), sticky="ew")
         stage_slot.grid_propagate(False)
         self.stage_label = tk.Label(stage_slot, text="待诊断", bg=BG, fg=DIM,
                                     font=("Microsoft YaHei UI", 9), anchor="w")
         self.stage_label.pack(fill="both", expand=True)
+        privacy = self._label(toolbar, "规则计算在本地；启用 AI 辅助或直达分析会发送报文摘要，请先确认设置中的 AI 与脱敏开关。", fg=DIM,
+                              font=("Microsoft YaHei UI", 9), justify="left")
+        privacy.grid(row=2, column=0, columnspan=5, sticky="ew", pady=(8, 0))
+        privacy.bind("<Configure>", lambda e: privacy.configure(wraplength=max(200, e.width)))
 
         body = tk.Frame(page, bg=BG)
         body.grid(row=3, column=0, sticky="nsew", padx=32, pady=(0, 24))
@@ -1108,20 +1273,69 @@ class DesktopApp(TkRoot):
         self.report_scroll.grid(row=0, column=0, sticky="nsew")
         self.report_scroll.inner.grid_columnconfigure(0, weight=1)
         self.report_content = self.report_scroll.inner
+        self.reader_import = self._button(toolbar, "导入文件", self.choose_capture)
+        self.reader_import.grid(row=1, column=4, pady=(12, 0), sticky="ew")
+        self.reader_stage = stage_slot
+        self.reader_privacy = privacy
         self._render_empty_report()
+
+    def _reader_mode(self, reading: bool) -> None:
+        for widget in (self.report_heading, self.drop_zone):
+            if reading:
+                widget.grid_remove()
+            else:
+                widget.grid()
+        if reading:
+            self.reader_import.grid()
+            self.reader_privacy.configure(text="启用 AI 后会发送摘要。导出为未脱敏原文，分享前请检查。")
+        else:
+            self.reader_import.grid_remove()
+            self.reader_privacy.configure(text="规则计算在本地。启用 AI 辅助或直达分析会发送摘要，请先检查 AI 与脱敏设置。")
+        self.report_capture_combo.master.grid_configure(pady=(12 if reading else 0, 8))
 
     def show_page(self, key: str) -> None:
         page = self.pages.get(key)
         if not page:
             return
+        previous_page = getattr(self, "_current_page", None)
+        if previous_page != key:
+            _new_report_request(self)
+            if previous_page == 'comparison' and hasattr(self, 'comparison_view'):
+                view = self.comparison_view
+                if view.loader.waiting or view.export_loader.waiting:
+                    view.clear()
+            if previous_page == 'settings' and hasattr(self, 'diagnostic_view'):
+                self.diagnostic_view.invalidate()
+            if getattr(self, "_current_page", None) == "evidence":
+                self.evidence_view.loader.invalidate()
+        self._current_page = key
         page.tkraise()
-        if key == "history" and hasattr(self, "history_content"):
+        if (key == "report" and previous_page not in (None, "report")
+                and not getattr(self, "_rendering_report", False)
+                and self.capture and self.report and not self.report.get("narrative")
+                and not self._is_ai_direct(self.report)
+                and self.report.get("capture_id", self.capture.get("id")) == self.capture.get("id")):
+            self._poll_report_narrative(str(self.report["id"]), dict(self.capture),
+                                        generation=self._report_generation)
+        if previous_page != key and not self.busy:
+            if key == "report" and self.report:
+                self._set_status("诊断完成 · " + self._capture_label(self.capture or {}))
+            else:
+                self._set_status("就绪")
+        if key == "browse":
+            if not self.browse_view.capture and self.captures:
+                self.browse_view.open(self.capture or self.captures[0])
+            if not self.busy:
+                self._set_status("单击查看协议字段，双击追踪已识别的流。筛选示例  ip==192.0.2.1  或  port==443")
+        elif key == "imports" and not self.busy:
+            self._set_status("队列按顺序解析文件，不会自动运行诊断或调用 AI。")
+        elif key == "history" and hasattr(self, "history_content"):
             self.refresh_history()
         elif key == "captures" and hasattr(self, "capture_list_content"):
             self.refresh_captures()
         elif key == "live" and hasattr(self, "iface_combo"):
             self.refresh_live_interfaces()
-        elif key == "kb" and hasattr(self, "kb_stats_label"):
+        elif key == "kb" and hasattr(self, "knowledge_view"):
             self.refresh_kb_stats()
         elif key == "settings" and hasattr(self, "settings_loaded") and not self.settings_loaded:
             self.load_settings_form()
@@ -1134,23 +1348,72 @@ class DesktopApp(TkRoot):
 
     def _set_stage(self, text: str, color: str = DIM) -> None:
         self.stage_label.configure(text=text, fg=color)
+        self.report_progress.grid_remove()
+        self.reader_stage.grid(column=3, padx=(0, 8))
 
     def _set_busy(self, busy: bool) -> None:
         self.busy = busy
+        self.browse_view.set_busy(busy)
+        self._update_browse_shortcut()
         state = "disabled" if busy else "normal"
         self.analyze_btn.configure(state=state)
+        self.reader_import.configure(state=state)
         self._set_drop_zone_enabled(not busy)
         self.ai_btn.configure(state="disabled" if busy or not self.capture else "normal")
-        self.report_progress.configure(value=8 if busy else (100 if self.report else 0))
+        self.report_progress.stop()
+        self.report_progress.configure(mode="indeterminate" if busy else "determinate",
+                                       value=0 if busy else (100 if self.report else 0))
         if busy:
-            self._set_stage("诊断中…", YELLOW)
+            self._busy_started = time.monotonic()
+            self.report_progress.start(12)
+            if not self._queue_holds_busy:
+                self.reader_stage.grid(column=4, padx=0)
+                self.stage_label.configure(text="处理中…", fg=YELLOW)
+                self.report_progress.grid()
         elif self.report:
             self._set_stage("诊断完成", GREEN)
-        elif self.stage_label.cget("text") == "诊断中…":
+        elif self.stage_label["text"] != "诊断失败":
             self._set_stage("待诊断")
+        if hasattr(self, "import_queue"):
+            self.queue_view.refresh(self.import_queue, external_busy=busy and not self._queue_holds_busy)
+
+    def _update_elapsed(self) -> None:
+        if getattr(self, "elapsed_timer", None):
+            self.after_cancel(self.elapsed_timer)
+        if self.busy and not self._queue_holds_busy:
+            seconds = int(time.monotonic() - getattr(self, "_busy_started", time.monotonic()))
+            self.stage_label.configure(text=f"处理中 · {seconds} 秒", fg=YELLOW)
+        self.elapsed_timer = self.after(1000, self._update_elapsed)
+
+    def refresh_dependencies(self) -> None:
+        self.dependency_label.configure(text="正在检测运行环境…", fg=DIM)
+        self.dependency_loader.load("/api/diagnostics/dependencies", self._dependencies_loaded,
+            lambda _error: self.dependency_label.configure(text="环境检测失败或超时，请检查后端状态后重新检测。", fg=ORANGE))
+
+    def _dependencies_loaded(self, data) -> None:
+        messages = [data.get(key, {}).get("message", "状态未知") for key in ("backend", "tshark", "npcap", "capture")]
+        self.dependency_label.configure(text=" · ".join(messages), fg=DIM)
+
+    def open_evidence(self, capture, no) -> None:
+        self.show_page("evidence")
+        self.evidence_view.open_frame(capture, int(no))
+
+    def _locate_evidence(self, capture, no):
+        self.browse_view.open(capture, target=no)
+        self.show_page("browse")
+        self._set_status(f"已请求定位证据帧 {no} · 已清除筛选")
+
+    def open_article(self, article_id) -> None:
+        self.knowledge_view.query.set('')
+        self.knowledge_view.protocol.set('全部协议')
+        self.show_page("kb")
+        self.knowledge_view.open_article(article_id)
 
     def _capture_label(self, capture: dict[str, Any]) -> str:
-        return f"{capture.get('name', '未命名')}（{capture.get('frame_count', 0)} 帧）"
+        name = capture.get("name") or "未命名"
+        count = capture.get("frame_count")
+        size = f"{count:,} 帧" if isinstance(count, int) else "帧数未记录"
+        return f"{name}（{size}）" + self._capture_suffixes.get(capture.get("id"), "")
 
     def _capture_by_label(self, label: str) -> dict[str, Any] | None:
         return next((c for c in self.captures if self._capture_label(c) == label), None)
@@ -1179,30 +1442,57 @@ class DesktopApp(TkRoot):
                 capture_id = str(report.get("capture_id") or "")
                 self.reports_by_capture.setdefault(capture_id, []).append(report)
         self.captures = [c for c in self.all_captures if c.get("status") == "ready"]
+        self.browse_view.set_choices(self.captures)
+        if getattr(self, "_current_page", None) == "browse" and not self.browse_view.capture and self.captures:
+            self.browse_view.open(self.captures[0])
+        self._capture_suffixes.clear()
+        groups = {}
+        for capture in self.captures:
+            groups.setdefault(self._capture_label(capture), []).append(capture["id"])
+        for ids in groups.values():
+            if len(ids) > 1:
+                for index, cid in enumerate(sorted(ids), 1):
+                    self._capture_suffixes[cid] = f" · 第 {index} 份"
         labels = [self._capture_label(c) for c in self.captures]
         self.report_capture_combo.configure(values=labels)
         current = next((c for c in self.captures if self.capture and c.get("id") == self.capture.get("id")), None)
         if current:
             self._select_capture(current)
         elif self.capture and not current:
+            _new_report_request(self)
             self.capture = None
             self.report = None
+            self._set_reports([])
             self.report_capture_var.set("选择捕获文件…")
+            self._update_browse_shortcut()
             self._render_empty_report()
+            if not self.busy and not getattr(self, "ai_busy", False):
+                self.report_progress.configure(value=0)
+                self._set_stage("请选择捕获文件")
         if hasattr(self, "capture_list_content"):
             self._render_capture_list(self.all_captures)
+        if hasattr(self, "drop_zone"):
+            self._set_drop_zone_enabled(not self.busy)
 
     def _select_capture(self, capture: dict[str, Any]) -> None:
         changed = not self.capture or self.capture.get("id") != capture.get("id")
         label = self._capture_label(capture)
         self.report_capture_var.set(label)
+        self.report_capture_combo.selection_clear()
         self.capture = capture
+        self._update_browse_shortcut()
         if changed:
+            _new_report_request(self)
             self.report = None
             self._set_reports([])
             self._render_empty_report("已切换抓包文件，请选择历史报告或重新开始诊断。")
+            if not self.busy and not getattr(self, "ai_busy", False):
+                self.report_progress.configure(value=0)
+                self._set_stage("待诊断")
         self.ai_btn.configure(state="disabled" if self.busy else "normal")
         self._load_reports(capture.get("id"))
+        if hasattr(self, "drop_zone"):
+            self._set_drop_zone_enabled(not self.busy)
 
     def _on_report_capture(self, _event: object = None) -> None:
         capture = self._capture_by_label(self.report_capture_var.get())
@@ -1210,19 +1500,24 @@ class DesktopApp(TkRoot):
             self._select_capture(capture)
 
     def _load_reports(self, capture_id: str | None) -> None:
-        if not capture_id:
+        if not capture_id or str((self.capture or {}).get("id")) != str(capture_id):
             return
+        self._report_list_generation = getattr(self, "_report_list_generation", 0) + 1
+        generation = self._report_list_generation
+        def current() -> bool:
+            return (generation == self._report_list_generation
+                    and str((self.capture or {}).get("id")) == str(capture_id))
         def worker() -> None:
             try:
                 data = api_request(f"/api/reports?capture_id={capture_id}")
                 reports = data if isinstance(data, list) else data.get("reports", []) if isinstance(data, dict) else []
                 def apply_reports() -> None:
-                    if self.capture and str(self.capture.get("id")) == str(capture_id):
+                    if current():
                         self._set_reports(reports)
                 self.after(0, apply_reports)
             except ApiError:
                 def clear_reports() -> None:
-                    if self.capture and str(self.capture.get("id")) == str(capture_id):
+                    if current():
                         self._set_reports([])
                 self.after(0, clear_reports)
         threading.Thread(target=worker, daemon=True).start()
@@ -1233,6 +1528,16 @@ class DesktopApp(TkRoot):
                   f"{self._report_marker(item)}" for item in reports]
         self.report_combo.configure(values=values)
         self.report_var.set("选择报告" if values else "暂无报告")
+        self._show_current_report()
+
+    def _show_current_report(self):
+        if not self.report:
+            return
+        for index, saved in enumerate(self.report_records):
+            if saved.get("id") == self.report.get("id"):
+                self.report_combo.current(index)
+                self.report_combo.selection_clear()
+                break
 
     def _on_report_selected(self, _event: object = None) -> None:
         index = self.report_combo.current()
@@ -1241,30 +1546,40 @@ class DesktopApp(TkRoot):
         report_id = self.report_records[index].get("id")
         if not report_id:
             return
+        generation = _new_report_request(self)
         capture = dict(self.capture or {})
         capture_id = str(capture.get("id") or "")
+        self.report = None
+        self._render_empty_report("正在加载所选报告…")
+        self.report_progress.configure(value=0)
+        self._set_stage("加载报告中…")
         def worker() -> None:
             try:
                 report = api_request(f"/api/reports/{report_id}")
                 def apply_report() -> None:
-                    current_id = str((self.capture or {}).get("id") or "")
-                    if current_id == capture_id and str(report.get("capture_id") or "") == capture_id:
+                    if (_report_request_current(self, generation, capture_id)
+                            and str(report.get("capture_id") or "") == capture_id):
                         self.render_report(capture, report)
                 self.after(0, apply_report)
             except Exception as exc:  # noqa: BLE001
-                self.after(0, lambda exc=exc: messagebox.showerror("报告加载失败", str(exc)))
+                def failed(exc=exc) -> None:
+                    if _report_request_current(self, generation, capture_id):
+                        self._render_empty_report("报告加载失败，请重新选择报告重试。")
+                        self._set_stage("报告加载失败", RED)
+                        messagebox.showerror("报告加载失败", str(exc))
+                self.after(0, failed)
         threading.Thread(target=worker, daemon=True).start()
 
     def choose_capture(self) -> None:
         if self.busy:
             return
-        path = filedialog.askopenfilename(
-            title="选择 pcap/pcapng 抓包文件",
+        paths = filedialog.askopenfilenames(
+            title="选择抓包文件（支持多选）",
             filetypes=[("Capture files", "*.pcap *.pcapng *.cap *.pcap.gz *.pcapng.gz"),
                        ("All files", "*.*")],
         )
-        if path:
-            self._accept_capture_path(Path(path))
+        if paths:
+            self._accept_capture_paths([Path(path) for path in paths])
 
     def _set_drop_zone_enabled(self, enabled: bool) -> None:
         if not hasattr(self, "drop_zone"):
@@ -1272,7 +1587,9 @@ class DesktopApp(TkRoot):
         self.drop_enabled = enabled
         color = BORDER
         title = "拖放抓包文件到这里，或点击选择文件" if enabled else "正在处理当前抓包文件…"
-        self.drop_zone.configure(highlightbackground=color)
+        if enabled and self.capture:
+            title = "拖入其他抓包，或点击切换文件"
+        self.drop_zone.configure(highlightbackground=color, height=76 if self.capture else 138)
         self.drop_title.configure(text=title, fg=TEXT if enabled else DIM)
 
     def _drop_zone_enter(self, _event: object = None) -> None:
@@ -1294,52 +1611,98 @@ class DesktopApp(TkRoot):
         if self.busy:
             return "break"
         paths = parse_drop_files(str(getattr(event, "data", "")))
-        if len(paths) != 1:
-            messagebox.showwarning("无法导入", "请每次只拖入一个抓包文件。")
-            return "break"
-        self._accept_capture_path(paths[0])
+        if paths:
+            self._accept_capture_paths(paths)
         return "break"
 
     def _accept_capture_path(self, path: Path) -> None:
-        if not path.is_file():
-            messagebox.showerror("无法导入", "文件不存在或无法读取，请重新选择。")
-            return
-        if not is_supported_capture(path):
-            messagebox.showerror("无法导入", "仅支持 PCAP、PCAPNG、CAP 或 gzip 压缩抓包文件。")
-            return
-        self._start_pipeline(path)
+        self._accept_capture_paths([path])
 
-    def _start_pipeline(self, path: Path) -> None:
+    def _accept_capture_paths(self, paths) -> None:
         if self.busy:
             return
-        self.show_page("report")
-        self._set_busy(True)
-        self.report_capture_var.set(f"正在导入：{path.name}")
-        self._render_empty_report("正在导入并解析抓包文件…")
-        threading.Thread(target=self._pipeline_worker, args=(path,), daemon=True).start()
+        self.show_page("imports")
+        count = self.import_queue.add(paths)
+        if not count:
+            self._set_status("没有新增文件。同路径文件会被忽略，每次最多导入 200 项。")
 
-    def _pipeline_worker(self, path: Path) -> None:
+    def _queue_changed(self) -> None:
+        active = self.import_queue.active is not None
+        if active != self._queue_holds_busy:
+            self._queue_holds_busy = active
+            self._set_busy(active)
+        self.queue_view.refresh(self.import_queue, external_busy=self.busy and not self._queue_holds_busy)
+        if active:
+            task = self.import_queue.active
+            self._set_status(f"正在导入：{task.path.name} · 已解析 {task.frames} 帧。暂停仅影响后续任务。")
+
+        elif self.import_queue.tasks and not self.busy:
+            ready = sum(t.state == "ready" for t in self.import_queue.tasks)
+            self._set_status(f"已就绪 {ready} 项。选中已完成的文件可浏览报文或前往诊断。" if ready else "请查看任务状态和处理结果。")
+
+    def _queue_ready(self, capture) -> None:
+        existing = [c for c in self.all_captures if c.get('id') != capture['id']]
+        self._set_captures(existing + [capture])
+
+    def _toggle_queue_pause(self) -> None:
+        if self.busy and not self._queue_holds_busy: return
+        if self.import_queue.paused: self.import_queue.resume()
+        else: self.import_queue.pause()
+
+    def _retry_capture(self, capture):
+        if self.busy:
+            self._set_status("请等待当前任务结束后再重试。")
+            return
         try:
-            self.root_status("提交导入请求…")
-            started = api_request("/api/captures/import", "POST", {"path": str(path)})
-            capture_id = str(started["capture_id"])
-            capture = None
-            for _ in range(240):
-                capture = api_request(f"/api/captures/{capture_id}")
-                if capture.get("status") == "ready":
-                    break
-                if capture.get("status") == "error":
-                    raise ApiError(str(capture.get("error") or "抓包解析失败"))
-                self.root_status(f"自动解析中… 已完成 {capture.get('frame_count', 0)} 帧")
-                time.sleep(0.5)
-            if not capture or capture.get("status") != "ready":
-                raise ApiError("解析超时,请检查 tshark 配置")
-            self.after(0, self._set_capture_after_import, capture)
-        except Exception as exc:  # noqa: BLE001
-            self.after(0, lambda exc=exc: messagebox.showerror("诊断失败", str(exc)))
-            self.root_status("诊断失败,请检查后端日志或 tshark 配置。")
-        finally:
-            self.after(0, lambda: self._set_busy(False))
+            self.import_queue.retry_capture(capture)
+            self.show_page("imports")
+        except ValueError as exc:
+            messagebox.showerror("无法重试", str(exc))
+
+    def _retry_queue_task(self, task_id) -> None:
+        if not self.busy:
+            self.import_queue.retry(task_id)
+
+    def _forget_queued_capture(self, capture_id):
+        for task in self.import_queue.tasks:
+            if task.capture_id == capture_id and task.state == "ready":
+                task.state, task.capture_id, task.capture = "failed", "", {}
+                task.message = "该报文记录已删除，可重试以重新导入原文件。"
+        self._queue_changed()
+
+    def _update_browse_shortcut(self):
+        ready = not self.busy and self._capture_by_label(self.report_capture_var.get()) is not None
+        self.report_browse_btn.configure(state="normal" if ready else "disabled",
+                                         cursor="hand2" if ready else "arrow")
+
+    def _browse_selected(self):
+        capture = self._capture_by_label(self.report_capture_var.get())
+        if self.busy or not capture:
+            return
+        # Preserve the selected frame, scroll position and filter on a round trip.
+        current = self.browse_view.capture
+        if current and current["id"] == capture["id"]:
+            self.show_page("browse")
+        else:
+            self._browse(capture)
+
+    def _browse(self, capture):
+        self.browse_view.open(capture)
+        self.show_page("browse")
+
+    def _go_diagnose(self, capture):
+        if not self.busy and capture:
+            self.show_page("report")
+            self._select_capture(capture)
+            self._set_status("已选择报文，请手动开始诊断或查看已有报告。")
+
+    def _open_queue_task(self, task_id, diagnose=False) -> None:
+        task = next((t for t in self.import_queue.tasks if t.id == task_id), None)
+        if task and task.state == "ready":
+            if diagnose:
+                self._go_diagnose(task.capture)
+            else:
+                self._browse(task.capture)
 
     def _set_captures_after_import(self, capture: dict[str, Any], report: dict[str, Any]) -> None:
         capture_id = str(capture.get("id") or "")
@@ -1362,19 +1725,21 @@ class DesktopApp(TkRoot):
             return
         if self.busy:
             return
+        generation = _new_report_request(self)
+        self.report = None
         self._set_busy(True)
         self._render_empty_report("正在生成诊断报告…")
         capture_id = str(capture["id"])
+        self._set_status("规则诊断与可选 AI 辅助分析中…")
         def worker() -> None:
             try:
-                self.root_status("规则诊断与可选 AI 辅助分析中…")
                 result = api_request(
                     f"/api/captures/{capture_id}/analyze", "POST",
                     timeout=ANALYSIS_TIMEOUT_SECONDS,
                 )
                 report = api_request(f"/api/reports/{result['report_id']}")
                 def apply_report() -> None:
-                    if str((self.capture or {}).get("id") or "") != capture_id:
+                    if not _report_request_current(self, generation, capture_id):
                         return
                     self.render_report(capture, report)
                     if not str(report.get("narrative") or "").strip():
@@ -1383,18 +1748,27 @@ class DesktopApp(TkRoot):
                 self.after(0, lambda: self._load_reports(capture_id))
                 self.after(0, self.refresh_captures)
             except Exception as exc:  # noqa: BLE001
-                self.after(0, lambda exc=exc: messagebox.showerror("分析失败", str(exc)))
-                self.root_status("分析失败,请检查后端日志。")
+                def failed(exc=exc) -> None:
+                    if _report_request_current(self, generation, capture_id):
+                        self._render_empty_report("诊断失败，请重试或选择已有报告。")
+                        self._set_stage("诊断失败", RED)
+                        self._set_status("分析失败，请检查后端日志。")
+                        messagebox.showerror("分析失败", str(exc))
+                self.after(0, failed)
             finally:
                 self.after(0, lambda: self._set_busy(False))
         threading.Thread(target=worker, daemon=True).start()
 
     def _poll_report_narrative(self, report_id: str, capture: dict[str, Any],
-                               attempts: int = 15) -> None:
+                               attempts: int = 15, generation: int | None = None) -> None:
         """Refresh an asynchronously generated AI narrative without blocking Tk."""
         if attempts <= 0:
             return
         capture_id = str(capture.get("id") or "")
+        if generation is None:
+            generation = getattr(self, "_report_generation", 0)
+        if not _report_request_current(self, generation, capture_id, report_id):
+            return
 
         def worker() -> None:
             try:
@@ -1403,7 +1777,7 @@ class DesktopApp(TkRoot):
                 report = None
 
             def apply() -> None:
-                if str((self.capture or {}).get("id") or "") != capture_id:
+                if not _report_request_current(self, generation, capture_id, report_id):
                     return
                 if isinstance(report, dict) and str(report.get("narrative") or "").strip():
                     self.render_report(capture, report)
@@ -1412,7 +1786,7 @@ class DesktopApp(TkRoot):
                     self.after(
                         2000,
                         lambda: DesktopApp._poll_report_narrative(
-                            self, report_id, capture, attempts - 1
+                            self, report_id, capture, attempts - 1, generation
                         ),
                     )
 
@@ -1428,22 +1802,32 @@ class DesktopApp(TkRoot):
             return
         if self.busy:
             return
+        generation = _new_report_request(self)
         self.capture = capture
+        self.report = None
         self._set_busy(True)
         self._render_empty_report("正在请求 AI 直达分析（跳过本地规则和知识库）…")
         capture_id = str(capture["id"])
+        self._set_status("AI 直达分析中（跳过本地规则和知识库）…")
 
         def worker() -> None:
             try:
-                self.root_status("AI 直达分析中（跳过本地规则和知识库）…")
                 result = api_request(f"/api/captures/{capture_id}/analyze?mode=ai_direct", "POST", timeout=60)
                 report = api_request(f"/api/reports/{result['report_id']}")
-                self.after(0, lambda: self.render_report(capture, report))
+                def apply_report() -> None:
+                    if _report_request_current(self, generation, capture_id):
+                        self.render_report(capture, report)
+                self.after(0, apply_report)
                 self.after(0, lambda: self._load_reports(capture_id))
                 self.after(0, self.refresh_captures)
             except Exception as exc:  # noqa: BLE001
-                self.after(0, lambda exc=exc: messagebox.showerror("AI直达分析失败", str(exc)))
-                self.root_status("AI直达分析失败；可改用本地规则诊断。")
+                def failed(exc=exc) -> None:
+                    if _report_request_current(self, generation, capture_id):
+                        self._render_empty_report("AI 直达分析失败，请重试或选择已有报告。")
+                        self._set_stage("诊断失败", RED)
+                        self._set_status("AI 直达分析失败，可改用本地规则诊断。")
+                        messagebox.showerror("AI直达分析失败", str(exc))
+                self.after(0, failed)
             finally:
                 self.after(0, lambda: self._set_busy(False))
         threading.Thread(target=worker, daemon=True).start()
@@ -1451,7 +1835,8 @@ class DesktopApp(TkRoot):
     def root_status(self, text: str) -> None:
         def apply_status() -> None:
             self._set_status(text)
-            self._set_stage("诊断中…" if self.busy else text, YELLOW if self.busy else DIM)
+            if not self.busy and not self.report:
+                self._set_stage("待诊断" if self.capture else "请选择抓包")
         self.after(0, apply_status)
 
     def _clear_children(self, parent: tk.Misc) -> None:
@@ -1466,6 +1851,7 @@ class DesktopApp(TkRoot):
         self.after_idle(lambda: self.report_scroll.canvas.yview_moveto(0.0))
 
     def _render_empty_report(self, message: str = "选择一个捕获文件,点击“开始诊断”运行规则引擎,或点击“AI直达分析”跳过本地规则和知识库。") -> None:
+        self._reader_mode(False)
         self._reset_report_scroll()
         self._clear_children(self.report_content)
         card = tk.Frame(self.report_content, bg=BG)
@@ -1496,16 +1882,25 @@ class DesktopApp(TkRoot):
         self.ai_btn.configure(state="disabled", text="分析中…")
         self._set_status("正在请求 AI 辅助分析，规则结论不会改变…")
         report_id = str(self.report.get("id"))
+        capture = dict(self.capture or {})
+        capture_id = str(capture.get("id") or "")
+        generation = _new_report_request(self)
 
         def worker() -> None:
             try:
                 report = api_request(f"/api/reports/{report_id}/ai", "POST", timeout=45)
-                self.after(0, lambda: self.render_report(self.capture or {}, report))
+                def apply_report() -> None:
+                    if _report_request_current(self, generation, capture_id, report_id):
+                        self.render_report(capture, report)
+                self.after(0, apply_report)
                 self.after(0, self.refresh_history)
                 self.after(0, self.refresh_captures)
             except Exception as exc:  # noqa: BLE001
-                self.after(0, lambda exc=exc: messagebox.showerror("AI 分析失败", str(exc)))
-                self.root_status("AI 分析失败；规则诊断结果仍然有效。")
+                def failed(exc=exc) -> None:
+                    if _report_request_current(self, generation, capture_id, report_id):
+                        self._set_status("AI 分析失败；规则诊断结果仍然有效。")
+                        messagebox.showerror("AI 分析失败", str(exc))
+                self.after(0, failed)
             finally:
                 self.after(0, self._finish_ai)
         threading.Thread(target=worker, daemon=True).start()
@@ -1513,52 +1908,34 @@ class DesktopApp(TkRoot):
     def _finish_ai(self) -> None:
         self.ai_busy = False
         if hasattr(self, "ai_btn"):
-            self.ai_btn.configure(state="normal" if self.report else "disabled", text="AI 分析")
+            self.ai_btn.configure(state="normal" if self.report else "disabled", text="AI 直达分析")
+
+    def _jump_to_tier(self, tier):
+        section = self.tier_sections[tier]
+        self.report_content.update_idletasks()
+        height = self.report_content.winfo_height()
+        self.report_scroll.canvas.yview_moveto(max(0, section.winfo_y() - 8) / max(height, 1))
 
     def _add_finding_card(self, parent: tk.Misc, finding: dict[str, Any], color: str) -> None:
-        card = tk.Frame(parent, bg=PANEL2, highlightbackground=color, highlightthickness=2)
-        card.pack(fill="x", padx=14, pady=(0, 12))
-        head = tk.Frame(card, bg=PANEL2)
-        head.pack(fill="x", padx=14, pady=(12, 5))
-        tk.Label(head, text=str(finding.get("rule_id", "-")), bg="#111722", fg=ACCENT,
-                 font=("Consolas", 10, "bold"), padx=8, pady=3).pack(side="left")
-        tk.Label(head, text=str(finding.get("title", "未命名问题")), bg=PANEL2, fg=TEXT,
-                 font=("Microsoft YaHei UI", 12, "bold"), anchor="w").pack(side="left", padx=10, fill="x", expand=True)
-        self._add_stat_chips(card, finding.get("stats") if isinstance(finding.get("stats"), dict) else {})
-        evidence = finding.get("evidence_frames") or []
-        if evidence:
-            line = tk.Frame(card, bg=PANEL2)
-            line.pack(fill="x", padx=14, pady=(5, 4))
-            tk.Label(line, text="证据帧:", bg=PANEL2, fg=DIM, font=("Microsoft YaHei UI", 9)).pack(side="left")
-            for no in evidence[:30]:
-                tk.Button(line, text=str(no), bg="#111722", fg=ACCENT, relief="flat", bd=0,
-                          font=("Consolas", 9), padx=5, pady=2,
-                          command=lambda n=no: self._set_status(f"证据帧 {n}：原生迁移版已保留帧号，可在报文明细中复核。"))\
-                    .pack(side="left", padx=(5, 0))
-            if len(evidence) > 30:
-                tk.Label(line, text=f"…共 {len(evidence)} 帧", bg=PANEL2, fg=DIM,
-                         font=("Microsoft YaHei UI", 9)).pack(side="left", padx=6)
-        suggestion = str(finding.get("suggestion") or "")
-        if suggestion:
-            tk.Label(card, text=f"处置建议: {suggestion}", bg=PANEL2, fg=TEXT,
-                     font=("Microsoft YaHei UI", 10), justify="left", anchor="w",
-                     wraplength=760).pack(fill="x", padx=14, pady=(5, 7))
-        kb_ids = finding.get("kb_ids") or []
-        if kb_ids:
-            line = tk.Frame(card, bg=PANEL2)
-            line.pack(fill="x", padx=14, pady=(0, 12))
-            tk.Label(line, text="知识库:", bg=PANEL2, fg=DIM, font=("Microsoft YaHei UI", 9)).pack(side="left")
-            for kb in kb_ids:
-                tk.Label(line, text=str(kb), bg="#111722", fg=ACCENT, font=("Consolas", 9), padx=6, pady=2).pack(side="left", padx=5)
+        capture = dict(self.capture or {})
+        render_finding(parent, finding, color,
+                       lambda no: self.open_evidence(capture, no), self.open_article)
 
     def render_report(self, capture: dict[str, Any], report: dict[str, Any]) -> None:
-        self.capture = capture
+        _new_report_request(self)
+        self._select_capture(capture)
         self.report = report
-        self.show_page("report")
+        self._rendering_report = True
+        try:
+            self.show_page("report")
+        finally:
+            self._rendering_report = False
+        self._show_current_report()
+        self._reader_mode(True)
         self._reset_report_scroll()
-        self.report_progress.configure(value=100)
-        self.stage_label.configure(text="诊断完成", fg=GREEN)
-        self.ai_btn.configure(state="normal")
+        self.report_progress.stop()
+        self.report_progress.configure(mode="determinate", value=100)
+        self._set_stage("诊断完成", GREEN)
         self.ai_btn.configure(state="normal")
         findings = norm_findings(report.get("findings"))
         ai_direct = self._is_ai_direct(report)
@@ -1566,68 +1943,84 @@ class DesktopApp(TkRoot):
         header = tk.Frame(self.report_content, bg=BG)
         header.grid(row=0, column=0, sticky="ew", padx=4, pady=(5, 10))
         tk.Label(header, text="诊断报告", bg=BG, fg=TEXT, font=("Microsoft YaHei UI", 20, "bold")).pack(side="left")
-        tk.Label(header, text=f"#{report.get('id', '-')}", bg=BG, fg=DIM, font=("Consolas", 10)).pack(side="left", padx=14)
-        if report.get("masked"):
-            tk.Label(header, text="已脱敏", bg="#3c321b", fg=YELLOW, font=("Microsoft YaHei UI", 9), padx=8, pady=3).pack(side="left")
-        tk.Label(header, text="AI直达分析" if ai_direct else "本地规则引擎",
-                 bg="#172238" if ai_direct else "#20242d", fg=ACCENT if ai_direct else DIM,
-                 font=("Microsoft YaHei UI", 9), padx=8, pady=3).pack(side="left", padx=6)
-        self._button(header, "导出 HTML", lambda: self.export_report("html")).pack(side="right")
-
-        mode_card = tk.Frame(self.report_content, bg="#172238" if ai_direct else PANEL2,
-                             highlightbackground=ACCENT if ai_direct else BORDER, highlightthickness=1)
-        mode_card.grid(row=1, column=0, sticky="ew", padx=4, pady=4)
-        mode_text = ("AI 直达分析：已跳过本地规则引擎和知识库关联，以下内容由 AI 根据抓包摘要生成，请结合原始报文核验。"
-                     if ai_direct else "本地规则引擎分析：报告结论来自确定性规则，AI 辅助分析只做文字复述。")
-        tk.Label(mode_card, text=mode_text, bg=mode_card.cget("bg"),
-                 fg=TEXT if ai_direct else DIM, font=("Microsoft YaHei UI", 10),
-                 justify="left", anchor="w", wraplength=900).pack(fill="x", padx=14, pady=10)
+        self._button(header, "导出 HTML 原文", lambda: self.export_report("html")).pack(side="right")
+        tk.Label(header, text="未脱敏", bg=BG, fg=YELLOW,
+                 font=("Microsoft YaHei UI", 9)).pack(side="right", padx=10)
+        tk.Label(header, text="AI 直达分析" if ai_direct else "本地规则引擎",
+                 bg=BG, fg=DIM, font=("Microsoft YaHei UI", 10)).pack(side="left", padx=12)
 
         brief = report.get("brief") or build_brief(report | {"capture_name": capture.get("name")}, findings)
-        brief_card = tk.Frame(self.report_content, bg=PANEL, highlightbackground=ACCENT, highlightthickness=2)
-        brief_card.grid(row=2, column=0, sticky="ew", padx=4, pady=4)
-        tk.Label(brief_card, text="简报", bg=PANEL, fg=ACCENT, font=("Microsoft YaHei UI", 13, "bold"), anchor="w").pack(fill="x", padx=16, pady=(12, 4))
-        tk.Label(brief_card, text=brief, bg=PANEL, fg=TEXT, font=("Microsoft YaHei UI", 11), justify="left", anchor="w", wraplength=780).pack(fill="x", padx=16, pady=(0, 8))
-        tk.Label(brief_card, text="更多详情请导出 HTML 报告查看。", bg=PANEL, fg=DIM, font=("Microsoft YaHei UI", 9), anchor="w").pack(fill="x", padx=16, pady=(0, 12))
+        overview = report.get("quality_overview") or {}
+        grouped = {tier: [f for f in findings if f.get("tier") == tier] for tier in self.TIER_META}
+        self.tier_sections, self.tier_buttons = {}, {}
+        brief_card = tk.Frame(self.report_content, bg=BG)
+        brief_card.grid(row=1, column=0, sticky="ew", padx=4, pady=(0, 4))
+        if not ai_direct:
+            summary = tk.Frame(brief_card, bg=BG)
+            summary.pack(fill="x", pady=(0, 4))
+            for column, (tier, items) in enumerate(grouped.items()):
+                name, color, tint = self.TIER_META[tier]
+                summary.grid_columnconfigure(column, weight=1, uniform="counts")
+                btn = tk.Button(summary, text=f"{name}   {len(items)}", anchor="w", padx=14, pady=6,
+                                font=("Microsoft YaHei UI", 11, "bold"), relief="flat", bd=0,
+                                bg=tint if items else PANEL, fg=color, activebackground=PANEL2,
+                                activeforeground=color, disabledforeground=DIM,
+                                state="normal" if items else "disabled", cursor="hand2" if items else "arrow",
+                                command=lambda t=tier: self._jump_to_tier(t))
+                btn.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else 8, 0))
+                self.tier_buttons[tier] = btn
+        if ai_direct or not findings or brief != build_brief(report, findings):
+            wrapped(brief_card, brief).pack(fill="x", padx=4, pady=6)
+        for notice in overview.get("notices", []):
+            if notice.startswith(("存在截断帧", "长度检测仅", "此历史报告")):
+                warning = wrapped(brief_card, notice)
+                warning.configure(fg=YELLOW)
+                warning.pack(fill="x", padx=14, pady=(0, 8))
+
+        quality = Disclosure(self.report_content, "抓包质量与分析范围")
+        quality.grid(row=2, column=0, sticky="ew", padx=4)
+        render_quality(quality.body, overview or None).pack(fill="x")
+        mode = ("AI 直达分析跳过本地规则和知识库，结论请结合原始报文核验。" if ai_direct
+                else "本地规则引擎生成结论，AI 辅助分析只做文字复述。")
+        wrapped(quality.body, f"{capture.get('name', '未命名')} · {mode}").pack(fill="x", padx=14, pady=6)
 
         row = 3
-        if report.get("summary"):
-            summary = tk.Frame(self.report_content, bg=PANEL, highlightbackground=ACCENT, highlightthickness=1)
-            summary.grid(row=row, column=0, sticky="ew", padx=4, pady=4)
-            tk.Label(summary, text=f"规则摘要：{report['summary']}", bg=PANEL, fg=DIM,
-                     font=("Microsoft YaHei UI", 10), justify="left", anchor="w", wraplength=780).pack(fill="x", padx=14, pady=12)
-            row += 1
-        coverage = report.get("coverage") or {}
-        if coverage:
-            text = (f"专家告警覆盖：error {coverage.get('expert_errors', 0)} / warn {coverage.get('expert_warns', 0)}，"
-                    f"未被规则覆盖 {coverage.get('unconsumed', 0)} 帧")
-            tk.Label(self.report_content, text=text, bg=BG, fg=DIM, font=("Microsoft YaHei UI", 9), anchor="w").grid(
-                row=row, column=0, sticky="ew", padx=4, pady=(8, 10))
-            row += 1
-        grouped = [(tier, [f for f in findings if f.get("tier") == tier]) for tier in ("confirmed", "suspect", "potential")]
-        for tier, items in grouped:
+        for tier, items in grouped.items():
             if not items:
                 continue
-            label, color, header_bg = self.TIER_META[tier]
-            section = tk.Frame(self.report_content, bg=header_bg, highlightbackground=color, highlightthickness=1)
-            section.grid(row=row, column=0, sticky="ew", padx=4, pady=(3, 12))
-            tk.Label(section, text=f"{label}({len(items)})", bg=header_bg, fg=color,
-                     font=("Microsoft YaHei UI", 14, "bold"), anchor="w").pack(fill="x", padx=14, pady=10)
+            label, color, _ = self.TIER_META[tier]
+            section = tk.Frame(self.report_content, bg=BG)
+            self.tier_sections[tier] = section
+            section.grid(row=row, column=0, sticky="ew", padx=4, pady=(3, 6))
+            tk.Label(section, text=label, bg=BG, fg=color, font=("Microsoft YaHei UI", 12, "bold"),
+                     anchor="w").pack(fill="x", pady=(2, 8))
             for finding in items:
                 self._add_finding_card(section, finding, color)
             row += 1
         if not findings:
             empty_text = ("本次为 AI 直达分析，未运行本地规则，因此不提供规则命中列表。"
-                          if ai_direct else "本报告没有检出任何问题。")
+                          if ai_direct else "未命中本地规则；请结合抓包质量和分析范围继续排查。")
             tk.Label(self.report_content, text=empty_text, bg=BG, fg=DIM,
                      font=("Microsoft YaHei UI", 11), anchor="w").grid(row=row, column=0, sticky="ew", padx=4, pady=20)
             row += 1
         narrative = str(report.get("narrative") or "").strip()
         if narrative:
             self._add_ai_report_card(self.report_content, row, narrative, ai_direct=ai_direct)
-        status = (f"AI直达分析完成：{capture.get('name', '')}，{capture.get('frame_count', 0)} 帧。"
-                  if ai_direct else
-                  f"诊断完成：{capture.get('name', '')}，{capture.get('frame_count', 0)} 帧，命中 {len(findings)} 项规则。")
+        if report.get("id") or report.get("summary") or report.get("coverage"):
+            details = Disclosure(self.report_content, '报告技术详情')
+            details.grid(row=row + 1, column=0, sticky='ew', padx=4, pady=4)
+            wrapped(details.body, '报告编号：' + str(report.get('id') or '未记录')).pack(fill='x', padx=14, pady=4)
+            if report.get('summary'):
+                wrapped(details.body, ('AI 分析摘要：' if ai_direct else '规则摘要：') + report['summary']).pack(fill='x', padx=14, pady=8)
+            if report.get('coverage'):
+                wrapped(details.body, report_coverage_text(report)).pack(fill='x', padx=14, pady=8)
+        frames = capture.get('frame_count')
+        count = f"{frames:,}" if isinstance(frames, int) else '未记录'
+        filename = str(capture.get('name') or '')
+        if len(filename) > 32:
+            filename = filename[:16] + '…' + filename[-15:]
+        status = (f"AI 直达分析完成 · {count} 帧 · {filename}" if ai_direct else
+                  f"诊断完成 · {count} 帧 · {len(findings)} 条诊断记录 · {filename}")
         self._set_status(status)
 
     def _add_ai_report_card(self, parent: tk.Misc, row: int, narrative: str,
@@ -1636,16 +2029,14 @@ class DesktopApp(TkRoot):
         card.grid(row=row, column=0, sticky="ew", padx=4, pady=(4, 14))
         tk.Label(card, text="AI 直达分析" if ai_direct else "AI 辅助分析", bg="#1d293d", fg=ACCENT,
                  font=("Microsoft YaHei UI", 14, "bold"), anchor="w").pack(fill="x", padx=16, pady=(12, 5))
-        tk.Label(card, text=narrative, bg="#1d293d", fg=TEXT,
-                 font=("Microsoft YaHei UI", 10), justify="left", anchor="nw",
-                 wraplength=800).pack(fill="x", padx=16, pady=(0, 12))
+        wrapped(card, narrative).pack(fill="x", padx=16, pady=(0, 12))
 
     def export_report(self, fmt: str) -> None:
         if not self.report or fmt != "html":
             return
         suffix = ".html"
         path = filedialog.asksaveasfilename(
-            title="导出诊断报告", defaultextension=suffix,
+            title="导出诊断报告原文（未脱敏，分享前请检查）", defaultextension=suffix,
             initialfile=f"pcapcheck-report-{self.report.get('id', 'report')}{suffix}",
             filetypes=[("HTML", "*.html")],
         )
@@ -1660,6 +2051,17 @@ class DesktopApp(TkRoot):
             messagebox.showerror("导出失败", str(exc))
 
     def close(self) -> None:
+        queue = getattr(self, "import_queue", None)
+        if queue and not queue.closed:
+            unfinished = any(t.state in ('queued', 'submitting', 'importing', 'uncertain') for t in queue.tasks)
+            if unfinished and not messagebox.askyesno("关闭导入队列", "仍有未完成或待确认的导入任务。关闭后队列不会保存；若后端由本窗口启动，正在解析的任务可能中断。已提交记录不会回滚，下次请到文件管理核对状态。建议等待当前文件结束后再关闭。确定关闭？"):
+                return
+            queue.close()
+        _new_report_request(self)
+        if hasattr(self, "dependency_loader"):
+            self.dependency_loader.close()
+        if getattr(self, "elapsed_timer", None):
+            self.after_cancel(self.elapsed_timer)
         if hasattr(self, "live_stop_event"):
             self.live_stop_event.set()
         if getattr(self, "live_poll_after", None):

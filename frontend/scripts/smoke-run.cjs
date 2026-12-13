@@ -33,6 +33,7 @@ global.cancelAnimationFrame = dom.window.cancelAnimationFrame
 
 // 开启前端 mock(必须在加载应用代码之前,client/mock 模块求值时读取)
 global.localStorage.setItem('pd_mock', '1');
+if (process.env.PCAPCHECK_SWITCHING_ONLY === '1') global.localStorage.setItem('switching_tests_only', '1');
 
 // jsdom 没有布局引擎:给所有元素一个固定视口尺寸,让虚拟列表能算出行
 // (virtual-core 的 getRect 读 offsetWidth/offsetHeight)

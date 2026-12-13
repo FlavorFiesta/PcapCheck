@@ -59,6 +59,19 @@ coverage/
 !/docs/RELEASING.md
 !/docs/GITHUB_PUBLISH.md
 !/docs/TESTING.md
+!/docs/VERSION_PLAN.md
+!/docs/KB_REVIEW.md
+!/docs/superpowers/
+/docs/superpowers/**
+!/docs/superpowers/plans/
+!/docs/superpowers/specs/
+!/docs/superpowers/plans/2026-10-25-diagnostic-bundle.md
+!/docs/superpowers/plans/2026-10-25-report-comparison.md
+!/docs/superpowers/plans/2026-10-26-release-acceptance.md
+!/docs/superpowers/plans/2026-10-28-report-readability.md
+!/docs/superpowers/specs/2026-10-25-diagnostic-bundle-design.md
+!/docs/superpowers/specs/2026-10-25-report-comparison-design.md
+!/docs/IMPLEMENTATION_1_1.md
 /背景.md
 /方案.md
 /记忆.md
@@ -77,6 +90,7 @@ coverage/
 /backend/tests/probe*.py
 /backend/tests/verify_findings.py
 /frontend/scripts/smoke.cjs
+/frontend/scripts/smoke.css
 
 # Editor / operating system
 .idea/

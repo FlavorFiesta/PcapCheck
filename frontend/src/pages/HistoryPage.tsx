@@ -25,17 +25,25 @@ export default function HistoryPage() {
   const loadCaptures = useApp((s) => s.loadCaptures);
   const [reports, setReports] = useState<Report[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [nameF, setNameF] = useState('');
   const [dateF, setDateF] = useState('');
   const [typeF, setTypeF] = useState('');
+  const [baseline, setBaseline] = useState<Report|null>(null);
+  const [target, setTarget] = useState<Report|null>(null);
 
   useEffect(() => {
+    let active = true;
+    setError(null);
+    setReports(null);
     void loadCaptures();
     api
       .listReports()
-      .then((r) => setReports(r))
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
-  }, [loadCaptures]);
+      .then((r) => { if (active) setReports(r); })
+      .catch((e: unknown) => { if (active) setError(e instanceof Error ? e.message : String(e)); });
+    return () => { active = false; };
+  }, [loadCaptures, attempt]);
 
   const rows = useMemo(() => {
     const list = (reports ?? []).map((r) => ({ report: r, findings: normFindings(r.findings) }));
@@ -65,21 +73,31 @@ export default function HistoryPage() {
   const deleteReport = async (id: string) => {
     if (!window.confirm('确定删除这份历史报告吗？对应抓包文件不会删除。')) return;
     try {
+      setActionError(null);
       await api.deleteReport(id);
       setReports((current) => (current ?? []).filter((r) => r.id !== id));
+      if (baseline?.id===id) setBaseline(null);
+      if (target?.id===id) setTarget(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setActionError(e instanceof Error ? e.message : String(e));
     }
   };
 
   return (
     <div className="page history-page">
       <h2>历史报告</h2>
+      <section aria-label="报告对比选择" style={{margin:'16px 0 24px'}}>
+        <p>基准 A：{baseline ? `${baseline.capture_name??baseline.capture_id} · ${fullTime(baseline.created_at)} · ${baseline.analysis_mode??'未知方式'} · ${baseline.id.slice(0,12)}` : '未选择'}</p>
+        <p>对照 B：{target ? `${target.capture_name??target.capture_id} · ${fullTime(target.created_at)} · ${target.analysis_mode??'未知方式'} · ${target.id.slice(0,12)}` : '未选择'}</p>
+        <button className="btn primary" disabled={!baseline||!target||baseline.id===target.id} onClick={()=>nav(`/comparison?a=${encodeURIComponent(baseline!.id)}&b=${encodeURIComponent(target!.id)}`)}>开始对比</button>
+        <span className="dim"> {baseline&&target&&baseline.id===target.id?'请选择两个不同报告。':'从下方报告设置基准和对照。'}</span>
+      </section>
       <div className="history-toolbar">
-        <input placeholder="按文件名过滤" value={nameF} onChange={(e) => setNameF(e.target.value)} />
-        <input type="date" value={dateF} onChange={(e) => setDateF(e.target.value)} title="按日期过滤" />
+        <input aria-label="按文件名过滤" placeholder="按文件名过滤" value={nameF} onChange={(e) => setNameF(e.target.value)} />
+        <input aria-label="按日期过滤" type="date" value={dateF} onChange={(e) => setDateF(e.target.value)} title="按日期过滤" />
         <input
           placeholder="按故障类型过滤(如 R01 / 重传)"
+          aria-label="按故障类型过滤"
           value={typeF}
           onChange={(e) => setTypeF(e.target.value)}
           style={{ width: 240 }}
@@ -98,8 +116,11 @@ export default function HistoryPage() {
         )}
       </div>
 
+      {actionError && <p className="err-text" role="alert">删除失败：{actionError}。可以重新尝试删除。</p>}
       {error ? (
-        <div className="err-text">{error}</div>
+        <div role="alert"><p className="err-text">报告列表加载失败：{error}</p>
+          <button className="btn" onClick={() => setAttempt(n => n + 1)}>重新加载报告</button>
+        </div>
       ) : !reports ? (
         <div className="dim">加载中…</div>
       ) : rows.length === 0 ? (
@@ -115,7 +136,6 @@ export default function HistoryPage() {
               <th>确诊</th>
               <th>疑似</th>
               <th>潜在</th>
-              <th>脱敏</th>
               <th>操作</th>
             </tr>
           </thead>
@@ -129,8 +149,9 @@ export default function HistoryPage() {
                 <td className="num tier-confirmed-text">{tierCount(findings, 'confirmed')}</td>
                 <td className="num tier-suspect-text">{tierCount(findings, 'suspect')}</td>
                 <td className="num tier-potential-text">{tierCount(findings, 'potential')}</td>
-                <td>{r.masked ? '是' : '否'}</td>
                 <td>
+                  <button className="btn small" onClick={e=>{e.stopPropagation();setBaseline(r);}}>设为基准</button>
+                  <button className="btn small" onClick={e=>{e.stopPropagation();setTarget(r);}}>设为对照</button>
                   <button
                     className="btn small"
                     onClick={(e) => {

@@ -18,6 +18,8 @@ import type {
   LiveInterface,
   LiveStatus,
   Report,
+  Comparison,
+  DiagnosticPreview,
 } from './types';
 
 function asObject(v: unknown): Record<string, unknown> {
@@ -37,6 +39,8 @@ function asArray<T>(v: unknown, what: string): T[] {
 }
 
 export const api = {
+  previewDiagnosticBundle: (includeLogs: boolean) => request<DiagnosticPreview>('/api/diagnostics/bundle/preview', {method:'POST',body:{include_logs:includeLogs}}),
+  compareReports: (a: string, b: string) => request<Comparison>('/api/comparisons', {method: 'POST', body: {a_id:a,b_id:b}}),
   // ---- 捕获 ----
   listCaptures: async (): Promise<CaptureMeta[]> =>
     asArray<CaptureMeta>(await request<unknown>('/api/captures'), '/api/captures'),
@@ -45,6 +49,7 @@ export const api = {
     return m !== null && typeof m === 'object' ? (m as CaptureMeta) : null;
   },
   deleteCapture: (id: string) => request<void>(`/api/captures/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  retryImport: (id: string) => request<ImportResp>(`/api/captures/${encodeURIComponent(id)}/retry-import`, {method:'POST'}),
   importByPath: (path: string) => request<ImportResp>('/api/captures/import', { method: 'POST', body: { path } }),
   uploadCapture: (file: File) => uploadFile<ImportResp>('/api/captures/upload', file),
 
@@ -116,9 +121,9 @@ export const api = {
   testLlm: (s: AppSettings) => request<{ ok: boolean; reply?: string }>('/api/llm/test', { method: 'POST', body: s }),
 
   // ---- 知识库 ----
-  kbArticles: async (ruleId?: string): Promise<KbArticle[]> =>
+  kbArticles: async (query?: string): Promise<KbArticle[]> =>
     asArray<KbArticle>(
-      await request<unknown>(`/api/kb/articles${ruleId ? `?rule_id=${encodeURIComponent(ruleId)}` : ''}`),
+      await request<unknown>(`/api/kb/articles${query ? `?q=${encodeURIComponent(query)}` : ''}`),
       '/api/kb/articles',
     ),
   kbArticleById: async (id: string): Promise<KbArticle | null> => {
@@ -129,8 +134,10 @@ export const api = {
   // ---- 实时抓包 ----
   liveInterfaces: async (): Promise<LiveInterface[]> =>
     asArray<LiveInterface>(await request<unknown>('/api/live/interfaces'), '/api/live/interfaces'),
-  liveStart: (iface: string, snaplen?: number) =>
-    request<void>('/api/live/start', { method: 'POST', body: { iface, ...(snaplen ? { snaplen } : {}) } }),
+  liveStart: (iface: string, snaplen?: number, frameLimit?: number) =>
+    request<void>('/api/live/start', { method: 'POST', body: {
+      iface, ...(snaplen ? { snaplen } : {}), ...(frameLimit ? { frame_limit: frameLimit } : {}),
+    } }),
   liveStop: () => request<void>('/api/live/stop', { method: 'POST' }),
   liveStatus: async (): Promise<LiveStatus> => {
     const s = await request<unknown>('/api/live/status');

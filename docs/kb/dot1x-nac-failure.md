@@ -1,7 +1,9 @@
 ---
 title: 802.1X / NAC 认证失败专题
-rule_ids: []
+rule_ids: [S38_EAP_FAILURE]
 protocols: [EAPOL, EAP, RADIUS, DHCP]
+kind: topic
+aliases: [鉴权, 准入认证, 802.1X]
 symptoms: 端口认证失败、终端无法上网、反复弹认证、认证通过但拿不到地址
 severity: 高
 ---
@@ -21,13 +23,13 @@ severity: 高
 ## 报文证据特征
 
 - 终端收到 EAP Request/Identity 后长时间无 Response:supplicant 未启用/被拦。
-- `eap.code==4` 前若在 EAP-TLS 握手中断:证书过期或不被信任;RADIUS Reject 的 Reply-Message/Error-Cause 属性(详情树查看)给出拒绝原因。
-- 认证 Success 后无 DHCP DISCOVER:交换机端口授权状态或 ACL 未放行。
+- 出现 `eap.code==4` 时核对终端与认证服务器日志，检查认证方法、证书和策略。
+- 认证成功后未见 DHCP 时，先确认终端使用动态地址、没有复用租约，且当前抓包点覆盖地址获取过程。
 
 ## 排查步骤
 
 1. 全览认证过程:`tshark -r <文件>.pcap -Y "eapol || radius" -T fields -e frame.number -e frame.time_relative -e ip.src -e eap.code -e eap.type -e radius.code`
-2. 定位失败点:先看 EAP 是否走到 Success/Failure,再看 RADIUS 是否 Accept;只有 EAPOL 无 RADIUS 说明 Authenticator 与 AAA 之间不通。
+2. 终端侧只见 EAPOL 很常见。核对接入设备与认证服务器之间的抓包或两端日志，不能由终端未见 RADIUS 推断后端不通。见 [RFC 3579](https://www.rfc-editor.org/rfc/rfc3579.html)。
 3. 核对 AAA 侧日志与 `radius.code==3` 的时间点;检查客户端证书有效期与系统时间。
 4. 认证通过仍不通:在交换机镜像口抓 `udp port 67 or udp port 68` 看 DHCP 是否被放行。
 

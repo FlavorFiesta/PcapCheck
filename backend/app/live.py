@@ -33,6 +33,7 @@ class LiveManager:
         self._buffer: deque = deque(maxlen=buffer_size)
         self._temp_pcap: Optional[Path] = None
         self._iface: Optional[str] = None
+        self._tshark_path: Optional[str] = None
         self._lock = threading.Lock()
         self._stop_flag = False
         self._frame_count = 0
@@ -70,7 +71,7 @@ class LiveManager:
 
     # ------------------------------------------------------------ 控制
     def start(self, iface: str, frame_limit: Optional[int] = None,
-              tshark_path: Optional[str] = None) -> Dict[str, Any]:
+              tshark_path: Optional[str] = None, snaplen: Optional[int] = None) -> Dict[str, Any]:
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 raise RuntimeError("实时抓包已在运行,请先停止")
@@ -83,7 +84,8 @@ class LiveManager:
         ensure_dirs()
         self._temp_pcap = DATA_DIR / f"live_{time.strftime('%Y%m%d_%H%M%S')}.pcap"
 
-        args = tshark_service.ek_live_args(iface, None, str(self._temp_pcap))
+        args = tshark_service.ek_live_args(iface, snaplen, str(self._temp_pcap))
+        self._tshark_path = tshark
         self._stop_flag = False
         self._frame_count = 0
         self._frame_limit = limit
@@ -96,7 +98,7 @@ class LiveManager:
         self._thread.start()
         self._broadcast({"type": "status", "running": True, "iface": iface,
                          "frame_count": 0})
-        return {"iface": iface, "frame_limit": limit}
+        return {"iface": iface, "frame_limit": limit, "snaplen": snaplen}
 
     def _read_loop(self) -> None:
         proc = self._proc
@@ -175,7 +177,10 @@ class LiveManager:
         if self._temp_pcap is None or not self._temp_pcap.exists():
             raise RuntimeError("暂无可导出的抓包文件,请先开始抓包")
         from . import imports
-        return imports.start_import(str(self._temp_pcap), name=name or self._temp_pcap.name)
+        # The persisted frames are decoded again on import: snapshot that decoder,
+        # retaining the user's live selection even if settings changed meanwhile.
+        return imports.start_import(str(self._temp_pcap), name=name or self._temp_pcap.name,
+                                    tshark_path=self._tshark_path)
 
 
 def _public_frame(frame: Dict[str, Any]) -> Dict[str, Any]:

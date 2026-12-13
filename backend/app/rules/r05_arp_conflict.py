@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 
 from ..rules.base import Finding, RuleContext, cap_evidence
@@ -21,8 +22,15 @@ def check(ctx: RuleContext):
             if t.startswith("arp_sender="):
                 payload = t[len("arp_sender="):]
                 ip, _, mac = payload.partition("|")
-                if ip:
-                    ip_macs[ip][mac or "?"].append(f)
+                # RFC 5227 probes do not claim ownership of their sender address.
+                if not ip or ip == "0.0.0.0":
+                    continue
+                mac = mac.lower().replace("-", ":")
+                if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
+                    continue
+                if mac == "00:00:00:00:00:00" or int(mac[:2], 16) & 1:
+                    continue
+                ip_macs[ip][mac].append(f)
     findings = []
     for ip, macs in ip_macs.items():
         if len(macs) < th.R05_MIN_MACS:
@@ -40,8 +48,7 @@ def check(ctx: RuleContext):
                 "conflict_frames": len(frames),
             },
             suggestion=(
-                "同一 IP 被多个 MAC 使用:常见于私接设备误配静态地址或 ARP 欺骗/病毒。"
-                "在接入交换机上查 MAC 地址表定位端口,执行 IP-MAC 绑定或启用动态 ARP 检测(DAI)。"
+                "同一发送 IP 对应多个 MAC。先核对网关高可用切换、代理 ARP 和虚拟机迁移记录，再结合交换机端口和地址分配记录排查冲突。"
             ),
         ))
     return findings

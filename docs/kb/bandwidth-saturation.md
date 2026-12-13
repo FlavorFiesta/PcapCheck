@@ -2,6 +2,7 @@
 title: 带宽趋于饱和(每秒字节数持续高位)
 rule_ids: [P13_BANDWIDTH_SATURATION]
 protocols: [TCP, UDP]
+aliases: [上网慢, 网速慢, 网络慢, 带宽不足, 下载慢, 卡顿]
 symptoms: 全员上网变慢、高峰期视频会议卡、备份任务拖垮业务时段
 severity: 低(潜在)
 ---

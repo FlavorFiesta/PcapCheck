@@ -2,7 +2,7 @@
 """知识库:扫描 docs/kb 下的 Markdown 文章与 frontmatter。
 
 frontmatter(--- 包围的 YAML 子集)支持字段:
-  title, rule_ids, protocols, symptoms, severity
+  title, rule_ids, protocols, symptoms, severity, aliases, kind
 rule_ids 支持 `[R01, R02]` 或 `R01,R02` 两种写法。
 目录不存在/无文章时返回空列表,不报错(RAG V1 兜底:按 rule_ids 匹配全文)。
 """
@@ -47,7 +47,6 @@ def parse_frontmatter(text: str) -> tuple:
     meta: Dict[str, Any] = {}
     body = text
     if text.startswith("---"):
-        parts = text.split("\n---", 2)
         # 严格一点的解析:第一行必须是 ---
         lines = text.splitlines()
         if lines and lines[0].strip() == "---":
@@ -66,92 +65,114 @@ def parse_frontmatter(text: str) -> tuple:
     return meta, body
 
 
-def scan_articles(kb_dir: Optional[str] = None) -> List[Dict[str, Any]]:
-    """扫描目录下 *.md 的元数据(不读正文)。目录缺失返回 []。"""
+def _root(kb_dir):
     if not kb_dir:
         from . import settings as app_settings
         kb_dir = app_settings.load_settings().get("kb_dir")
-    root = Path(kb_dir) if kb_dir else None
-    if not root or not root.is_dir():
-        return []
-    out: List[Dict[str, Any]] = []
-    for p in sorted(root.glob("*.md")):
-        try:
-            meta, _ = parse_frontmatter(p.read_text(encoding="utf-8", errors="replace"))
-        except OSError:
-            continue
-        title = meta.get("title") or p.stem
-        if isinstance(title, list):
-            title = ", ".join(str(x) for x in title)
-        out.append({
-            "id": p.stem,
-            "title": title,
-            "rule_ids": _as_list(meta.get("rule_ids")),
-            "protocols": _as_list(meta.get("protocols")),
-            "symptoms": meta.get("symptoms") or "",
-            "severity": meta.get("severity") or "",
-            "file": str(p),
-        })
-    return out
+    return Path(kb_dir) if kb_dir else None
 
 
-def article_by_id(article_id: str, kb_dir: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """按 id(文件名)取单篇,含正文。"""
-    if not kb_dir:
-        from . import settings as app_settings
-        kb_dir = app_settings.load_settings().get("kb_dir")
-    root = Path(kb_dir) if kb_dir else None
-    if not root or not root.is_dir():
-        return None
-    p = root / f"{article_id}.md"
-    # 防路径穿越
-    if p.parent.resolve() != root.resolve() or not p.is_file():
-        return None
-    meta, body = parse_frontmatter(p.read_text(encoding="utf-8", errors="replace"))
-    title = meta.get("title") or p.stem
-    if isinstance(title, list):
-        title = ", ".join(str(x) for x in title)
+def _read(path):
+    meta, body = parse_frontmatter(path.read_text(encoding="utf-8-sig", errors="replace"))
+    rules = [str(r) for r in _as_list(meta.get("rule_ids"))]
     return {
-        "id": p.stem,
-        "title": title,
-        "rule_ids": _as_list(meta.get("rule_ids")),
+        "id": path.stem,
+        "title": ", ".join(map(str, _as_list(meta.get("title") or path.stem))),
+        "rule_ids": rules,
         "protocols": _as_list(meta.get("protocols")),
         "symptoms": meta.get("symptoms") or "",
+        "aliases": _as_list(meta.get("aliases")),
         "severity": meta.get("severity") or "",
-        "file": str(p),
+        "kind": meta.get("kind") or ("rule" if rules else "topic"),
+        "pending_review": "未经人工审核" in body[:150],
+        "file": str(path),
         "content": body,
     }
 
 
+def _articles(kb_dir):
+    root = _root(kb_dir)
+    if root and root.is_dir():
+        for path in sorted(root.glob("*.md")):
+            try:
+                if path.is_file() and path.resolve().parent == root.resolve():
+                    yield _read(path)
+            except OSError:
+                continue
+
+
+def _normalize(value):
+    return re.sub(r"[\s-]+", "", str(value).casefold())
+
+
+def _rule_match(article, query):
+    return any(query in (rid.casefold(), rid.partition("_")[0].casefold())
+               for rid in article["rule_ids"])
+
+
+def _rank(article, query):
+    if not query:
+        return 0
+    if _rule_match(article, query):
+        return 0
+    if re.fullmatch(r"[a-z]\d{2}(_.*)?", query):
+        return None  # A rule mentioned only in the body is not a linked article.
+    key = _normalize(query)
+    if not key:
+        return None
+    if key in (_normalize(article["title"]), _normalize(article["id"])):
+        return 1
+    if any(key == _normalize(a) for a in article["aliases"]):
+        return 2
+    for score, field in enumerate(("title", "protocols", "symptoms", "aliases", "id", "content"), 3):
+        if key in _normalize(article[field]):
+            return score
+    return None
+
+
+def scan_articles(kb_dir: Optional[str] = None, *, query: str = "") -> List[Dict[str, Any]]:
+    """搜索元数据与正文，列表只返回元数据。"""
+    query = query.strip().casefold()
+    hits = []
+    for article in _articles(kb_dir):
+        score = _rank(article, query)
+        if score is not None:
+            article.pop("content")
+            hits.append((score, article))
+    if query:
+        hits.sort(key=lambda pair: (pair[0], pair[1]["kind"] == "topic"))
+    return [article for _, article in hits]
+
+
+def article_by_id(article_id: str, kb_dir: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    root = _root(kb_dir)
+    if not root:
+        return None
+    path = root / f"{article_id}.md"
+    if path.parent != root or not path.is_file() or path.resolve().parent != root.resolve():
+        return None
+    return _read(path)
+
+
+def _linked(articles, rule_id):
+    key = rule_id.strip().casefold()
+    return sorted((a for a in articles if _rule_match(a, key)), key=lambda a: a["kind"] == "topic")
+
+
 def articles_for_rule(rule_id: str, kb_dir: Optional[str] = None) -> List[Dict[str, Any]]:
-    """按 rule_id 匹配文章(含全文)—— 诊断引用知识库的兜底实现。"""
-    return _match_full(rule_id, kb_dir)
+    """按完整 ID 或短号取文章，规则说明优先于相关专题。"""
+    return _linked(_articles(kb_dir), rule_id)
 
 
-def _match_full(rule_id: str, kb_dir: Optional[str] = None) -> List[Dict[str, Any]]:
-    if not kb_dir:
-        from . import settings as app_settings
-        kb_dir = app_settings.load_settings().get("kb_dir")
-    root = Path(kb_dir) if kb_dir else None
-    if not root or not root.is_dir():
-        return []
-    out = []
-    for meta in scan_articles(kb_dir):
-        if rule_id in (meta.get("rule_ids") or []):
-            full = article_by_id(meta["id"], kb_dir)
-            if full:
-                out.append(full)
-    return out
+def match_by_rule(rule_ids, kb_dir=None):
+    """Read the local library once per report, keeping rule articles first."""
+    articles = scan_articles(kb_dir) if rule_ids else []
+    return {rid: [a["id"] for a in _linked(articles, rid)] for rid in rule_ids}
 
 
 def match_kb_ids(rule_ids: List[str], kb_dir: Optional[str] = None) -> List[str]:
-    """对一组 rule_id 返回匹配的文章 id 列表(去重保序)。"""
+    """按规则顺序关联，去重并保留首个匹配位置。"""
     if not rule_ids:
         return []
-    known = {a["id"] for a in scan_articles(kb_dir)}
-    out: List[str] = []
-    for rid in rule_ids:
-        for a in scan_articles(kb_dir):
-            if rid in (a.get("rule_ids") or []) and a["id"] not in out:
-                out.append(a["id"])
-    return [i for i in out if i in known]
+    groups = match_by_rule(rule_ids, kb_dir)
+    return list(dict.fromkeys(aid for rid in rule_ids for aid in groups[rid]))

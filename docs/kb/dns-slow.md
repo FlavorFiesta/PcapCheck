@@ -26,7 +26,7 @@ DNS 正常解析在局域网内毫秒级完成。问答间隔超过 1 秒,通常
 
 1. 列出慢响应与耗时:`tshark -r <文件>.pcap -Y "dns.time > 1" -T fields -e frame.number -e dns.qry.name -e dns.time -e ip.src`
 2. 看是否存在重复查询(丢包重试):`tshark -r <文件>.pcap -Y "dns.flags.response==0" -T fields -e frame.number -e dns.qry.name -e dns.id` 按 dns.id 找同 ID 多次请求。
-3. 对比内外 DNS:`tshark -r <文件>.pcap -z dns,tree` 看按服务器的响应分布,再分别对内网 DNS 与公共 DNS(223.5.5.5)用 nslookup 计时复测。
+3. 用 `tshark -r <文件>.pcap -q -z dns,tree` 查看 DNS 统计。按响应源地址对照慢查询，仅使用组织批准的解析器复测内网域名。
 4. 在递归服务器上确认到上游的链路时延与负载。
 
 ## 处置建议

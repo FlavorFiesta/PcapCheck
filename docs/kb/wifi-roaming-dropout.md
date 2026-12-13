@@ -2,6 +2,8 @@
 title: 无线漫游掉线专题
 rule_ids: []
 protocols: [802.11, EAPOL, ARP, DHCP, ICMP]
+kind: topic
+aliases: [Wi-Fi, 无线掉线, WiFi断网, 无线断网, 无线漫游, 无线不稳定]
 symptoms: 移动中断网几秒、漫游后视频会议卡断、终端乒乓重连、跨 AP 切换丢包
 severity: 高
 ---
@@ -10,18 +12,18 @@ severity: 高
 
 ## 机理
 
-漫游 = 终端断开旧 AP、向新 AP 发 Reassociation Request 重新关联;期间上行数据必然中断。开销主要在三处:扫描信道、重新关联、802.1X 网络重跑完整 EAP 认证(秒级,非 802.1X 网络用缓存密钥只需毫秒级四次握手)。漫游迟缓、失败或在新旧 AP 间来回震荡(乒乓)都会被用户感知为「掉线」。
+终端切换接入点时，扫描、重新关联、认证和数据路径恢复的顺序及耗时可能不同。以旧路径最后一次业务成功和新路径第一次成功之间的时间评估用户可见中断。只在终端空闲时观察到流量间隔，不能据此断定掉线。
 
 ## 判断标准(报文特征)
 
 - 空口抓包需监听模式网卡并锁定信道。Deauth:`wlan.fc.type_subtype==0x0c`;Disassoc:`wlan.fc.type_subtype==0x0a`;漫游标志:Reassociation Request `wlan.fc.type_subtype==0x02`。
-- 正常漫游只有一次 reassoc;短时间内多个 deauth 或反复 reassoc 到不同 `wlan.bssid` 即乒乓。
-- 信号劣化佐证:`wlan_radio.signal_dbm < -65` 起逐步变差;空口重传 `wlan.fc.retry==1` 占比升高。
+- 对齐终端与控制器日志。核对连续切换的接入点标识、驻留时间和用户位置，区分正常移动、帧重试和反复切换。
+- 对比同一接收位置的信号变化与 `wlan.fc.retry==1` 的时间分布，避免按固定信号值判断漫游是否正常。
 
 ## 报文证据特征
 
-- 漫游耗时 = Reassoc Request 到新 AP 发出 EAPOL Key 第 4 次握手(或 ARP/DHCP 恢复)的间隔。
-- 漫游后 DHCP 单播续约(`dhcp.option.dhcp==3`)正常;若重新走完整 DISCOVER,说明网关侧认为终端已下线。
+- 分别记录关联成功时间、认证完成时间和首个有效业务应答。跨信道时需覆盖新旧两侧，不能仅凭某个握手帧推算总中断。
+- DHCP 重新申请可能与终端策略或网段变化有关，不能据此判定网关主动断开终端。
 
 ## 排查步骤
 
@@ -31,4 +33,4 @@ severity: 高
 
 ## 处置建议
 
-调优漫游触发(min-RSSI、802.11k/v 引导)避免「抱死弱信号」;治理乒乓:检查 AP 间重叠覆盖与功率均衡;802.1X 网络开启 PMK 缓存/OKC 缩短重认证;剔除终端侧激进省电策略。复测时用iperf+漫游路径全程空口抓包。
+按延迟发生的阶段核对覆盖、接入授权或新路径转发。对照同一路线的正常记录，确认用户实际中断时长。参考 [Wireshark 无线采集说明](https://wiki.wireshark.org/CaptureSetup/WLAN)。

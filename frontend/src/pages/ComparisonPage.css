@@ -1,0 +1,29 @@
+.comparison-page { max-width: 1400px; margin-inline: auto; }
+.comparison-page h2 { margin: 16px 0 8px; }
+.comparison-page h3 { margin: 0 0 12px; font-size: 1.1rem; overflow-wrap: anywhere; }
+.comparison-page h4 { margin: 0 0 8px; font-size: 1rem; }
+.comparison-selectors, .comparison-identities, .comparison-sides { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 24px; }
+.comparison-selectors { margin: 24px 0 12px; }
+.comparison-selectors label { display: grid; gap: 8px; min-width: 0; }
+.comparison-selectors select { width: 100%; min-width: 0; }
+.comparison-page select { background: #20242d; color: #d7dbe3; border: 1px solid #49556c; border-radius: 4px; padding: 8px; }
+.comparison-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 16px 0 24px; }
+.comparison-identities { margin-top: 32px; }
+.comparison-identities p { overflow-wrap: anywhere; }
+.comparison-limits { padding: 20px; background: #20242d; line-height: 1.7; }
+.comparison-limits ul { padding-left: 20px; margin: 0; max-width: 80ch; }
+.comparison-group { border-top: 1px solid #2b3140; padding: 24px 0; }
+.comparison-sides > section { min-width: 0; }
+.comparison-finding { padding: 16px 0; border-top: 1px solid #2b3140; overflow-wrap: anywhere; }
+.comparison-finding dl { margin: 12px 0; }
+.comparison-finding dl > div { display: flex; gap: 16px; justify-content: space-between; }
+.comparison-finding dd { margin: 0; font-variant-numeric: tabular-nums; }
+.comparison-finding p { line-height: 1.7; }
+.comparison-evidence { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.comparison-page a { color: #8bb8ff; text-underline-offset: 3px; }
+.comparison-page a:hover { color: #c5dcff; }
+.comparison-page :is(button,select,a):focus-visible { outline: 2px solid #80b1ff; outline-offset: 3px; }
+.comparison-page button:disabled { opacity: .55; cursor: not-allowed; }
+.comparison-metrics { overflow-x: auto; margin-top: 16px; }
+.comparison-metrics caption { text-align: left; padding: 12px 0; color: #a3aab8; }
+@media (max-width: 1100px) { .comparison-selectors,.comparison-identities,.comparison-sides { grid-template-columns: minmax(0,1fr); } }
